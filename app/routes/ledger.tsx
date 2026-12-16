@@ -258,6 +258,7 @@ export default function Ledger() {
         title="월별 가계부"
         actions={
           <>
+            <Button variant="outline" asChild><Link to="/ledger/cards">카드 명세서</Link></Button>
             <RefreshData compact />
             <Button
               ref={addTrigger}

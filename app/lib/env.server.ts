@@ -5,5 +5,10 @@ export function bindings() {
     PASSWORD_HASH?: string;
     AUTH_VERSION: string;
     APP_ORIGIN?: string;
+    GMAIL_CLIENT_ID?: string;
+    GMAIL_CLIENT_SECRET?: string;
+    GMAIL_REFRESH_TOKEN?: string;
+    CARD_STATEMENT_PASSWORD?: string;
+    CARD_GMAIL_REPLAY_PORT?: string;
   };
 }

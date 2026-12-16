@@ -10,6 +10,9 @@ export default defineConfig({
           ? "wrangler.production.jsonc"
           : "wrangler.jsonc",
       viteEnvironment: { name: "ssr" },
+      persistState: process.env.MONEY_LOG_LOCAL_STATE
+        ? { path: process.env.MONEY_LOG_LOCAL_STATE }
+        : undefined,
     }),
     tailwindcss(),
     reactRouter(),
