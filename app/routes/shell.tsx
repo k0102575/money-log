@@ -41,7 +41,6 @@ import {
   BookOpen,
   CalendarClock,
   LogOut,
-  ShieldCheck,
   LoaderCircle,
 } from "lucide-react";
 export async function loader({ request }: Route.LoaderArgs) {
@@ -49,7 +48,7 @@ export async function loader({ request }: Route.LoaderArgs) {
   return { csrf: s.csrf_token };
 }
 const navigation = [
-  { url: "/", label: "대시보드", mobileLabel: "홈", icon: House },
+  { url: "/", label: "홈", mobileLabel: "홈", icon: House },
   {
     url: "/ledger",
     label: "월별 가계부",
@@ -70,7 +69,7 @@ const navigation = [
   },
   {
     url: "/reports",
-    label: "MD 보고서",
+    label: "보고서",
     mobileLabel: "보고서",
     icon: FileText,
   },
@@ -126,7 +125,7 @@ function DesktopSidebar({ csrf }: { csrf: string }) {
                       asChild
                       isActive={selected}
                       tooltip={pending ? item.label + " · 이동 중" : item.label}
-                      className="h-11 px-4"
+                      className="h-11 rounded-lg px-3 data-[active=true]:bg-primary/10 data-[active=true]:text-primary"
                     >
                       <Link
                         to={item.url}
@@ -156,16 +155,7 @@ function DesktopSidebar({ csrf }: { csrf: string }) {
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
-      <SidebarFooter className="gap-5 px-5 py-5 group-data-[collapsible=icon]:hidden">
-        <div className="rounded-xl border bg-background p-4">
-          <ShieldCheck className="mb-2 size-4 text-primary" />
-          <p className="text-xs font-medium">나만의 재무 기록</p>
-          <p className="helper mt-1 text-[11px]">
-            계좌를 기록하고
-            <br />
-            현황을 MD로 정리하세요.
-          </p>
-        </div>
+      <SidebarFooter className="border-t px-5 py-4 group-data-[collapsible=icon]:hidden">
         <div className="flex items-center justify-between">
           <ThemeToggle />
           <Form method="post" action="/logout">
@@ -181,7 +171,6 @@ function DesktopSidebar({ csrf }: { csrf: string }) {
             </Button>
           </Form>
         </div>
-        <p className="text-xs text-muted-foreground">Money Log · v1.0.0</p>
       </SidebarFooter>
     </Sidebar>
   );
@@ -209,7 +198,7 @@ export default function Shell() {
       </SidebarInset>
       <nav
         aria-label="주요 메뉴"
-        className="mobile-navigation fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t bg-card md:hidden"
+        className="mobile-navigation fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t bg-card shadow-[0_-4px_20px_#122c1d0a] md:hidden"
       >
         {navigation.map((item) => {
           const active = isActive(location.pathname, item.url);

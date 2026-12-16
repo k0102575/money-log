@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./finance-view.css";
 @custom-variant dark (&:is(.dark *));
 @theme inline {
   --color-background: var(--background);

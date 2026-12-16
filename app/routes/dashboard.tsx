@@ -1,34 +1,49 @@
 import { RefreshData } from "~/components/refresh-data";
-import { cachedPage } from "~/lib/page-cache";
-import { PageHeader } from "~/components/page-header";
+import { cachedPage, uncachedAction } from "~/lib/page-cache";
+import {
+  financeDay,
+  FinanceSectionLink,
+  MoneyAmount,
+  TransactionNotice,
+  TransactionRow,
+} from "~/components/finance-view";
+import { TransactionEditor } from "~/components/transaction-editor";
 export { shouldRevalidate } from "~/lib/revalidation";
-import { Link, useLoaderData } from "react-router";
+import { useEffect, useRef, useState } from "react";
+import { Link, useActionData, useLoaderData, useNavigate } from "react-router";
 import {
   ArrowDownLeft,
   ArrowUpRight,
-  ChevronRight,
+  CalendarClock,
+  ChevronDown,
+  CircleCheck,
   Plus,
   Wallet,
 } from "lucide-react";
 import type { Route } from "./+types/dashboard";
-import { AccountSettings } from "~/components/account-settings";
 import { Button } from "~/components/ui/button";
-import { Card, CardContent } from "~/components/ui/card";
-import { requireSession } from "~/lib/auth.server";
-import { balanceWon } from "~/lib/balance";
+import { FinanceHeader } from "~/components/finance-header";
+import { mutation, requireSession } from "~/lib/auth.server";
+import { actionFailure } from "~/lib/actions.server";
+import { ledgerFormData, saveLedgerEntry } from "~/lib/ledger-form.server";
 import type { Account, Observation } from "~/lib/domain";
+import { today } from "~/lib/domain";
 import type { Transaction } from "~/lib/ledger";
 import type { SavingsRule } from "~/lib/recurring-savings";
 import { dashboard } from "~/lib/dashboard";
-import { today } from "~/lib/domain";
 import { bindings } from "~/lib/env.server";
-import { ledgerKinds } from "~/lib/ledger";
+import {
+  displayTransferCategory,
+  ledgerKinds,
+  transferCategories,
+} from "~/lib/ledger";
 import { projectSavings } from "~/lib/recurring-savings.server";
 
 export async function loader({ request }: Route.LoaderArgs) {
   await requireSession(request);
   const { DB } = bindings();
   const asOf = today();
+  const query = new URL(request.url).searchParams;
   const result = await DB.batch([
     DB.prepare("SELECT * FROM accounts ORDER BY created_at,id"),
     DB.prepare("SELECT * FROM account_observations"),
@@ -51,6 +66,12 @@ export async function loader({ request }: Route.LoaderArgs) {
     generatedAt: new Date().toISOString(),
   };
   const summary = dashboard(data);
+  const editId = query.get("edit");
+  const editMonth = data.transactions
+    .find((row) => row.id === editId)
+    ?.occurred_on.slice(0, 7);
+  const editorMonth = editMonth ?? (query.has("add") ? summary.month : null);
+  const editor = editorMonth ? await ledgerFormData(DB, editorMonth) : null;
   const months = new Set([
     summary.month,
     ...rules.map((rule) => rule.effective_month),
@@ -71,6 +92,15 @@ export async function loader({ request }: Route.LoaderArgs) {
   }
   return {
     ...summary,
+    recent: summary.recent.map((row) => ({
+      ...row,
+      displayCategory:
+        row.kind === "transfer"
+          ? transferCategories[displayTransferCategory(row, data.accounts)]
+          : row.category,
+    })),
+    editor,
+    editing: editor?.rows.find((row) => row.id === editId),
     asOf,
     lastUpdatedAt: lastUpdate?.updated_at ?? null,
     blockedSavings: new Set(
@@ -81,6 +111,7 @@ export async function loader({ request }: Route.LoaderArgs) {
     pending: plans
       .filter((plan) => !plan.transaction && !plan.blocked)
       .map(({ rule, due, month }) => ({
+        id: rule.destination_id,
         month,
         name: data.accounts.find(
           (account) => account.id === rule.destination_id,
@@ -91,14 +122,20 @@ export async function loader({ request }: Route.LoaderArgs) {
   };
 }
 
-function amount(value: string) {
-  return BigInt(value).toLocaleString("ko-KR");
+export async function action({ request }: Route.ActionArgs) {
+  try {
+    const form = await request.formData();
+    await mutation(request, form);
+    return await saveLedgerEntry(bindings().DB, form);
+  } catch (error) {
+    return actionFailure(error);
+  }
 }
 
 const fundSeries = [
-  { key: "saving", label: "적금·청약", color: "bg-primary" },
-  { key: "isa", label: "ISA", color: "bg-sky-500" },
-  { key: "pension", label: "연금저축·IRP", color: "bg-indigo-400" },
+  { key: "saving", label: "적금·청약" },
+  { key: "isa", label: "ISA" },
+  { key: "pension", label: "연금저축·IRP" },
 ] as const;
 
 const updateTimeFormat = new Intl.DateTimeFormat("ko-KR", {
@@ -107,425 +144,437 @@ const updateTimeFormat = new Intl.DateTimeFormat("ko-KR", {
   timeZone: "Asia/Seoul",
 });
 
+const accountColors = [
+  "#79cfad",
+  "#82c9e1",
+  "#a5b3f1",
+  "#e6be78",
+  "#c0d791",
+  "#e8a9bf",
+  "#78bcce",
+  "#c0ace5",
+];
+
 export default function Dashboard() {
   const data = useLoaderData<typeof loader>();
+  const result = useActionData<typeof action>();
+  const navigate = useNavigate();
+  const [notice, setNotice] = useState<{
+    success: string;
+    changes: string[];
+  } | null>(null);
+  const addTrigger = useRef<HTMLAnchorElement>(null);
+  const editorTrigger = useRef<HTMLAnchorElement>(null);
+  useEffect(() => {
+    if (result && "success" in result) {
+      setNotice(result);
+      void navigate("/", { replace: true, preventScrollReset: true });
+    }
+  }, [navigate, result]);
+
   const hasBalance = data.balances.some((row) => row.calculated !== null);
   const hasInvestment = data.investments.some((row) => row.amount !== null);
-  const maximum = Math.max(
-    1,
-    ...data.monthly.flatMap((row) =>
-      fundSeries.map((series) => Number(row[series.key])),
-    ),
-  );
-  const combined = (
-    BigInt(data.totalBalance) + BigInt(data.totalInvested)
-  ).toString();
-  const palette = [
-    "#24715b",
-    "#78968a",
-    "#a2b8ab",
-    "#45a78b",
-    "#d4aa50",
-    "#4392cb",
-    "#7b73bd",
-    "#cc7b99",
-  ];
+  const missing = data.missingBalances + data.missingInvestments;
+  const combined = BigInt(data.totalBalance) + BigInt(data.totalInvested);
   const accounts = [
-    ...data.balances.map((row) => ({
-      id: row.id,
-      name: row.name,
-      value: row.calculated,
-    })),
-    ...data.investments.map((row) => ({
-      id: row.id,
-      name: row.name,
-      value: row.amount,
-    })),
+    ...data.balances.map((row) => ({ ...row, value: row.calculated })),
+    ...data.investments.map((row) => ({ ...row, value: row.amount })),
   ];
-  const chartTotal = accounts.reduce(
+  const totalPositive = accounts.reduce(
     (sum, row) => sum + Math.max(0, Number(row.value)),
     0,
   );
-  let offset = 0;
-  const slices = accounts.map((row, index) => {
-    const share =
-      chartTotal > 0 ? (Math.max(0, Number(row.value)) / chartTotal) * 100 : 0;
-    const slice = {
-      ...row,
-      share,
-      offset,
-      color: palette[index % palette.length],
-    };
-    offset += share;
-    return slice;
-  });
   const hasNegative = accounts.some((row) => Number(row.value) < 0);
+  const maximum = Math.max(1, ...data.monthly.map((row) => Number(row.total)));
+  const ledger = `/ledger?month=${data.month}`;
+  const metrics = [
+    {
+      label: "수입",
+      amount: data.totals.income,
+      icon: ArrowDownLeft,
+      kind: "income",
+    },
+    {
+      label: "소비 지출",
+      amount: data.totals.expense,
+      icon: ArrowUpRight,
+      kind: "expense",
+    },
+    {
+      label: "모은 돈",
+      amount: data.totals.saved,
+      icon: Wallet,
+      kind: "saving",
+    },
+  ] as const;
+
+  function rememberTrigger(element: HTMLAnchorElement) {
+    setNotice(null);
+    editorTrigger.current = element;
+  }
+
   return (
-    <main className="page space-y-6">
-      <PageHeader
-        title="나의 자산 흐름"
-        description={
-          <>
-            <span>{data.asOf} · 직접 기록한 내 돈의 현황</span>
-            <span className="mt-1 block">
-              마지막 데이터 업데이트 ·{" "}
-              {data.lastUpdatedAt ? (
-                <time dateTime={data.lastUpdatedAt}>
-                  {updateTimeFormat.format(new Date(data.lastUpdatedAt))}
-                </time>
-              ) : (
-                "아직 저장 기록이 없어요"
-              )}
-            </span>
-          </>
-        }
+    <main className="page finance-page">
+      <FinanceHeader
+        title="자산 현황"
+        context={<time dateTime={data.asOf}>{financeDay(data.asOf)} 기준</time>}
         actions={
           <>
-            <AccountSettings />
-            <RefreshData />
-            <Button variant="outline" asChild>
-              <Link to="/ledger">
-                <Plus aria-hidden="true" />
-                거래 입력
+            <RefreshData compact />
+            <Button asChild className="finance-primary">
+              <Link
+                to="/?add=1"
+                ref={addTrigger}
+                preventScrollReset
+                onClick={(event) => rememberTrigger(event.currentTarget)}
+              >
+                <Plus aria-hidden="true" /> 거래 추가
               </Link>
             </Button>
           </>
         }
       />
+      <TransactionNotice notice={notice} />
+      <TransactionEditor
+        data={
+          data.editor ? { ...data.editor, editing: data.editing } : undefined
+        }
+        open={Boolean(data.editor && !(result && "success" in result))}
+        close={() =>
+          void navigate("/", { replace: true, preventScrollReset: true })
+        }
+        error={result && "error" in result ? result.error : undefined}
+        restoreFocus={() =>
+          (editorTrigger.current?.isConnected
+            ? editorTrigger.current
+            : addTrigger.current
+          )?.focus()
+        }
+      />
 
-      <Card>
-        <CardContent className="space-y-5 p-5 sm:p-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="section-title">잔액·투자 원금 합계</h2>
-            <Link
-              to="/accounts"
-              className="flex items-center gap-1 text-xs font-medium text-primary"
-            >
-              계좌 보기
-              <ChevronRight className="size-4" />
-            </Link>
+      <section className="finance-hero" aria-labelledby="assets-title">
+        <div className="finance-hero-body">
+          <div className="finance-hero-total">
+            <h2 id="assets-title">
+              {missing > 0
+                ? "확인된 잔액 · 투자 원금 소계"
+                : "잔액 · 투자 원금 합계"}
+            </h2>
+            <p>
+              <MoneyAmount
+                value={hasBalance || hasInvestment ? combined : null}
+              />
+            </p>
           </div>
-          <div className="grid items-center gap-6 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] lg:gap-10">
-            <div className="space-y-4">
-              <div className="relative mx-auto size-60 max-w-full">
-                <svg
-                  viewBox="0 0 240 240"
-                  className="size-full -rotate-90"
-                  role="img"
-                  aria-label={`계좌별 잔액·투자 원금 구성. 합계 ${hasBalance || hasInvestment ? amount(combined) + "원" : "미확인"}`}
-                >
-                  <circle
-                    cx="120"
-                    cy="120"
-                    r="103"
-                    fill="none"
-                    strokeWidth="20"
-                    className="stroke-muted"
+          {accounts.length > 0 ? (
+            <dl className="finance-hero-split">
+              <div>
+                <dt>현금·저축 잔액</dt>
+                <dd>
+                  <MoneyAmount value={hasBalance ? data.totalBalance : null} />
+                </dd>
+              </div>
+              <div>
+                <dt>투자 순납입 원금</dt>
+                <dd>
+                  <MoneyAmount
+                    value={hasInvestment ? data.totalInvested : null}
                   />
-                  {slices
-                    .filter((slice) => slice.share > 0)
-                    .map((slice) => (
-                      <circle
-                        key={slice.id}
-                        cx="120"
-                        cy="120"
-                        r="103"
-                        fill="none"
-                        strokeWidth="20"
-                        pathLength="100"
-                        stroke={slice.color}
-                        strokeDasharray={`${slice.share} ${100 - slice.share}`}
-                        strokeDashoffset={-slice.offset}
-                      >
-                        <title>
-                          {slice.name} · {balanceWon(slice.value)} ·{" "}
-                          {slice.share.toFixed(1)}%
-                        </title>
-                      </circle>
-                    ))}
-                </svg>
-                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 px-7 text-center">
-                  <span className="text-xs text-muted-foreground">
-                    {data.missingBalances + data.missingInvestments > 0
-                      ? "확인된 계좌 소계"
-                      : "잔액 + 투자 원금"}
-                  </span>
-                  <p className="max-w-full break-words text-2xl font-semibold tracking-tight tabular-nums">
-                    {hasBalance || hasInvestment ? amount(combined) : "—"}
-                  </p>
-                  <span className="text-xs text-muted-foreground">원</span>
-                </div>
+                </dd>
               </div>
-              <p className="helper text-center">
-                현금·저축은 계산 잔액, 투자는 순납입 원금 기준
-              </p>
-            </div>
-            <div className="min-w-0 space-y-3">
-              <div className="flex items-center justify-between border-b pb-3">
-                <h3 className="text-sm font-medium">계좌별 구성</h3>
-                <span className="text-xs text-muted-foreground">
-                  {accounts.length}개 계좌
-                </span>
-              </div>
-              {slices.map((row) => (
-                <Link
-                  key={row.id}
-                  to={`/accounts/${row.id}`}
-                  className="flex items-start justify-between gap-3 rounded-lg px-1 py-1 text-sm hover:bg-muted/50"
-                >
-                  <span className="flex min-w-0 items-start gap-2">
-                    <i
-                      className="mt-1.5 size-2.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: row.color }}
-                      aria-hidden="true"
-                    />
-                    <span className="min-w-0 break-words text-muted-foreground">
-                      {row.name}
-                    </span>
-                  </span>
-                  <span className="shrink-0 text-right">
-                    <span className="block font-medium tabular-nums">
-                      {row.value === null ? "미확인" : balanceWon(row.value)}
-                    </span>
-                    <span className="text-xs tabular-nums text-muted-foreground">
-                      {row.value === null || Number(row.value) < 0
-                        ? "—"
-                        : `${row.share.toFixed(1)}%`}
-                    </span>
-                  </span>
-                </Link>
-              ))}
-              {accounts.length === 0 && (
-                <Link className="text-sm text-primary" to="/accounts/new">
-                  첫 계좌 등록하기 →
-                </Link>
-              )}
-            </div>
-          </div>
-          {(data.missingBalances > 0 ||
-            data.missingInvestments > 0 ||
-            data.partialBalances ||
-            hasNegative) && (
-            <div className="space-y-1 rounded-lg bg-muted/50 p-3">
-              {data.missingBalances > 0 && (
-                <p className="helper">
-                  기준 잔액 미입력 {data.missingBalances}개
-                </p>
-              )}
-              {data.missingInvestments > 0 && (
-                <p className="helper">
-                  초기 납입·인출 기준 확인 필요 {data.missingInvestments}개
-                </p>
-              )}
-              {data.partialBalances && (
-                <p className="helper">
-                  일부 계좌는 기준일 이후 거래 기록이 완전하지 않을 수 있습니다.
-                </p>
-              )}
-              {hasNegative && (
-                <p className="helper">
-                  합계에는 음수를 반영하고, 도넛의 비중은 양수 금액으로
-                  표시합니다.
-                </p>
-              )}
+            </dl>
+          ) : (
+            <div className="finance-hero-empty">
+              <p>등록한 계좌가 없어요.</p>
+              <FinanceSectionLink to="/accounts/new">
+                첫 계좌 등록
+              </FinanceSectionLink>
             </div>
           )}
-        </CardContent>
-      </Card>
-
-      <details className="rounded-xl border bg-card p-4">
-        <summary className="cursor-pointer font-medium">월말 점검</summary>
-        <div className="mt-4 grid gap-3 text-sm">
-          <Link to="/recurring">
-            ① 미확정 납입 확인 · {data.pending.length}건 →
-          </Link>
-          <Link to="/accounts">② CMA의 실제 잔액을 확인하고 차이 대조 →</Link>
-          <Link to="/ledger">③ 수입·지출·이체 누락 확인 →</Link>
-          <Link to="/reports">④ 월말 기준 MD 저장·다운로드 →</Link>
         </div>
-      </details>
-      <section className="space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="section-title">
-            {Number(data.month.slice(5))}월 돈의 흐름
-          </h2>
-          <Link
-            to={`/ledger?month=${data.month}`}
-            className="text-xs font-medium text-primary"
-          >
-            가계부 보기 →
-          </Link>
-        </div>
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
-          {[
-            ["수입", data.totals.income, ArrowDownLeft],
-            ["소비 지출", data.totals.expense, ArrowUpRight],
-            ["모은 돈", data.totals.saved, Wallet],
-          ].map(([label, value, Icon]) => {
-            const Symbol = Icon as typeof Wallet;
-            return (
-              <div
-                key={String(label)}
-                className={`min-w-0 rounded-xl border bg-card p-4 ${label === "모은 돈" ? "col-span-2 lg:col-span-1" : ""}`}
-              >
-                <Symbol
-                  className="mb-3 size-4 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <p className="helper">{String(label)}</p>
-                <p className="mt-1 break-words text-lg font-semibold tabular-nums">
-                  {amount(String(value))}
-                  <span className="ml-0.5 text-xs font-normal">원</span>
-                </p>
-              </div>
-            );
-          })}
-        </div>
-        <p className="helper">
-          입력한 거래 기준 · 모은 돈은 적금·청약·ISA·연금저축·IRP 납입 합계 ·
-          부채 상환 {amount(data.totals.repayment)}원
-        </p>
-      </section>
-
-      <Card>
-        <CardContent className="space-y-5 p-5 sm:p-6">
-          <div>
-            <h2 className="section-title">매달 쌓는 돈</h2>
-            <p className="helper mt-1">모은 돈의 계좌별 납입 기록</p>
-          </div>
-          <div className="flex flex-wrap gap-4 text-xs">
-            {fundSeries.map((series) => (
-              <span key={series.key} className="flex items-center gap-2">
-                <i
-                  className={`size-2 rounded-full ${series.color}`}
-                  aria-hidden="true"
-                />
-                {series.label}
+        {accounts.length > 0 && (
+          <details className="finance-asset-detail">
+            <summary className="finance-disclosure">
+              <span>
+                <ChevronDown size={16} aria-hidden="true" /> 계좌별 구성{" "}
+                <span className="finance-hero-quiet">{accounts.length}개</span>
               </span>
-            ))}
-          </div>
-          <div className="flex min-h-44 items-end gap-3 border-b pb-3">
-            {data.monthly.map((row) => (
-              <div
-                key={row.month}
-                className="min-w-0 flex-1 space-y-2 text-center"
-              >
-                <div className="flex h-32 items-end justify-center gap-1 sm:gap-2">
-                  {fundSeries.map((series) => (
-                    <div
-                      key={series.key}
-                      className={`w-6 max-w-[25%] rounded-t ${series.color}`}
-                      style={{
-                        height: `${(Number(row[series.key]) / maximum) * 100}%`,
-                        minHeight: Number(row[series.key]) > 0 ? 3 : 0,
-                      }}
-                      title={`${row.month} ${series.label} ${amount(row[series.key])}원`}
-                    />
-                  ))}
+              {missing > 0 && (
+                <span className="finance-hero-quiet">미확인 {missing}개</span>
+              )}
+            </summary>
+            <div className="finance-asset-detail-body">
+              {totalPositive > 0 && (
+                <div
+                  className="finance-allocation"
+                  role="img"
+                  aria-label="양수 금액을 기준으로 한 계좌별 구성 비율"
+                >
+                  {accounts.map(
+                    (row, index) =>
+                      Number(row.value) > 0 && (
+                        <span
+                          key={row.id}
+                          style={{
+                            flexGrow: Number(row.value) / totalPositive,
+                            backgroundColor:
+                              accountColors[index % accountColors.length],
+                          }}
+                        />
+                      ),
+                  )}
                 </div>
-                <p className="text-xs text-muted-foreground">
-                  {Number(row.month.slice(5))}월
-                </p>
-                <p className="break-words text-xs font-medium">
-                  {amount(row.total)}원
-                </p>
+              )}
+              <ul>
+                {accounts.map((row, index) => (
+                  <li key={row.id}>
+                    <Link to={`/accounts/${row.id}`}>
+                      <span className="finance-asset-name">
+                        <i
+                          style={{
+                            backgroundColor:
+                              accountColors[index % accountColors.length],
+                          }}
+                          aria-hidden="true"
+                        />
+                        {row.name}
+                      </span>
+                      <span>
+                        <MoneyAmount value={row.value} />
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+              {(missing > 0 || data.partialBalances || hasNegative) && (
+                <div className="finance-hero-quiet finance-asset-notes">
+                  {data.missingBalances > 0 && (
+                    <p>기준 잔액 미입력 {data.missingBalances}개</p>
+                  )}
+                  {data.missingInvestments > 0 && (
+                    <p>
+                      초기 납입·인출 기준 미확인 {data.missingInvestments}개
+                    </p>
+                  )}
+                  {data.partialBalances && (
+                    <p>
+                      일부 계좌는 기준일 이후 거래 기록이 완전하지 않을 수
+                      있습니다.
+                    </p>
+                  )}
+                  {hasNegative && (
+                    <p>
+                      합계에는 음수도 반영됩니다. 구성 막대는 양수 금액의 비중을
+                      표시합니다.
+                    </p>
+                  )}
+                </div>
+              )}
+              <FinanceSectionLink to="/accounts">계좌 현황</FinanceSectionLink>
+            </div>
+          </details>
+        )}
+      </section>
+      <p className="finance-update">
+        마지막 데이터 업데이트{" "}
+        {data.lastUpdatedAt ? (
+          <time dateTime={data.lastUpdatedAt}>
+            {updateTimeFormat.format(new Date(data.lastUpdatedAt))}
+          </time>
+        ) : (
+          "기록 없음"
+        )}
+      </p>
+
+      <div className="finance-dashboard-grid">
+        <section className="finance-panel finance-month-flow">
+          <div className="finance-section-head">
+            <h2>{Number(data.month.slice(5))}월 돈의 흐름</h2>
+            <FinanceSectionLink to={ledger}>가계부 보기</FinanceSectionLink>
+          </div>
+          <dl className="finance-flow-metrics">
+            {metrics.map(({ label, amount, icon: Icon, kind }) => (
+              <div key={kind} data-kind={kind}>
+                <dt>
+                  <span className="finance-metric-icon">
+                    <Icon size={15} aria-hidden="true" />
+                  </span>{" "}
+                  {label}
+                </dt>
+                <dd>
+                  <MoneyAmount value={amount} />
+                </dd>
               </div>
             ))}
-          </div>
-          <p className="helper">
-            일반 이체와 적금·투자계좌 사이의 재배치는 제외합니다. 2026년
-            11월부터 최근 6개월까지 표시합니다.
+          </dl>
+          <p className="finance-panel-note">
+            모은 돈은 저축·투자 계좌 납입 합계예요.
+            <span>
+              부채 상환 <MoneyAmount value={data.totals.repayment} />
+            </span>
           </p>
-          <details className="text-xs text-muted-foreground">
-            <summary className="cursor-pointer">월별 금액 보기</summary>
-            <ul className="mt-2 space-y-2">
-              {data.monthly.map((row) => (
-                <li key={row.month}>
-                  <p className="font-medium">
-                    {row.month} · 합계 {amount(row.total)}원
-                  </p>
-                  {fundSeries.map((series) => (
-                    <p key={series.key}>
-                      {series.label} {amount(row[series.key])}원
-                    </p>
-                  ))}
+        </section>
+
+        <section className="finance-panel finance-recent">
+          <div className="finance-section-head">
+            <h2>최근 거래</h2>
+            <FinanceSectionLink to={ledger}>전체 보기</FinanceSectionLink>
+          </div>
+          {data.recent.length ? (
+            <ul className="finance-transaction-list">
+              {data.recent.map((row) => (
+                <li key={row.id}>
+                  <TransactionRow
+                    row={row}
+                    to={`/?edit=${encodeURIComponent(row.id)}`}
+                    title={
+                      row.note || row.displayCategory || ledgerKinds[row.kind]
+                    }
+                    detail={[row.accountName, row.destinationName]
+                      .filter(Boolean)
+                      .join(" → ")}
+                    date={row.occurred_on}
+                    onOpen={rememberTrigger}
+                  />
                 </li>
               ))}
             </ul>
-          </details>
-        </CardContent>
-      </Card>
+          ) : (
+            <p className="finance-empty">아직 기록한 거래가 없어요.</p>
+          )}
+        </section>
+        <section className="finance-panel finance-savings-trend">
+          <div className="finance-section-head">
+            <div>
+              <h2>매달 쌓는 돈</h2>
+              <p>최근 {data.monthly.length || 6}개월 납입 기록</p>
+            </div>
+          </div>
+          <ul className="finance-chart-legend">
+            {fundSeries.map((series) => (
+              <li key={series.key}>
+                <i data-series={series.key} aria-hidden="true" />
+                {series.label}
+              </li>
+            ))}
+          </ul>
+          {data.monthly.length > 0 ? (
+            <>
+              <div className="finance-trend" aria-hidden="true">
+                {data.monthly.map((row) => (
+                  <div key={row.month} className="finance-trend-month">
+                    <div className="finance-trend-column">
+                      {fundSeries.map((series) => (
+                        <span
+                          key={series.key}
+                          data-series={series.key}
+                          style={{
+                            height: `${(Number(row[series.key]) / maximum) * 100}%`,
+                          }}
+                        />
+                      ))}
+                    </div>
+                    <span>{Number(row.month.slice(5))}월</span>
+                  </div>
+                ))}
+              </div>
+              <details className="finance-extra">
+                <summary className="finance-disclosure">
+                  <span>
+                    <ChevronDown size={16} aria-hidden="true" />
+                    월별 금액 보기
+                  </span>
+                </summary>
+                <ul className="finance-chart-details">
+                  {data.monthly.map((row) => (
+                    <li key={row.month}>
+                      <p>
+                        {row.month} <MoneyAmount value={row.total} />
+                      </p>
+                      {fundSeries.map((series) => (
+                        <span key={series.key}>
+                          {series.label} <MoneyAmount value={row[series.key]} />
+                        </span>
+                      ))}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            </>
+          ) : (
+            <p className="finance-empty">표시할 납입 기록이 없어요.</p>
+          )}
+        </section>
 
-      <Card>
-        <CardContent className="space-y-4 p-5 sm:p-6">
-          <div className="flex items-center justify-between">
-            <h2 className="section-title">납입 확인</h2>
-            <Link to="/recurring" className="text-xs text-primary">
-              정기 납입 →
-            </Link>
+        <section className="finance-panel finance-payments">
+          <div className="finance-section-head">
+            <h2>납입 확인</h2>
+            <FinanceSectionLink to="/recurring">정기 납입</FinanceSectionLink>
           </div>
           {data.blockedSavings > 0 && (
-            <Link className="block text-sm text-primary" to="/recurring">
-              계좌 변경 필요 · {data.blockedSavings}건 →
+            <Link className="finance-payment-alert" to="/recurring">
+              계좌 변경 필요 · {data.blockedSavings}건
             </Link>
           )}
-          {data.pending.length === 0 && (
-            <p className="helper">미확정 납입이 없습니다.</p>
-          )}
-          {data.pending.map((row, index) => (
-            <Link
-              key={index}
-              to={`/recurring?month=${row.month}`}
-              className="flex items-center justify-between gap-3 rounded-lg border p-3"
-            >
-              <div className="min-w-0">
-                <p className="break-words text-sm font-medium">{row.name}</p>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {row.due} · {row.due < data.asOf ? "출금 확인 필요" : "예정"}
-                </p>
-              </div>
-              <p className="shrink-0 text-sm font-semibold tabular-nums">
-                {row.amount.toLocaleString("ko-KR")}원
-              </p>
-            </Link>
-          ))}
-        </CardContent>
-      </Card>
-
-      <section className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="section-title">최근 기록</h2>
-          <Link to="/ledger" className="text-xs text-primary">
-            전체 보기 →
-          </Link>
-        </div>
-        {data.recent.length === 0 && (
-          <p className="helper rounded-xl border border-dashed p-5">
-            거래를 입력하면 최근 돈의 흐름을 여기에 보여드려요.
-          </p>
-        )}
-        {data.recent.map((row) => (
-          <Link
-            key={row.id}
-            to={`/ledger?month=${row.occurred_on.slice(0, 7)}&edit=${encodeURIComponent(row.id)}#transaction-form`}
-            className="flex items-center justify-between gap-3 rounded-xl border bg-card p-4"
-          >
-            <div className="min-w-0">
-              <p className="text-sm font-medium">
-                {ledgerKinds[row.kind]} · {row.accountName}
-                {row.destinationName && ` → ${row.destinationName}`}
-              </p>
-              <p className="helper mt-1">
-                {row.occurred_on}
-                {row.note && ` · ${row.note}`}
-              </p>
-            </div>
-            <p className="shrink-0 text-sm font-semibold tabular-nums">
-              {row.amount_krw.toLocaleString("ko-KR")}원
+          {data.pending.length === 0 ? (
+            <p className="finance-empty">
+              <CircleCheck size={17} aria-hidden="true" />
+              미확정 납입이 없어요.
             </p>
-          </Link>
-        ))}
-      </section>
+          ) : (
+            <ul className="finance-payment-list">
+              {data.pending.map((row) => (
+                <li key={`${row.month}:${row.id}`}>
+                  <Link to={`/recurring?month=${row.month}`}>
+                    <span className="finance-transaction-icon">
+                      <CalendarClock size={17} aria-hidden="true" />
+                    </span>
+                    <span>
+                      <strong>{row.name ?? "정기 납입"}</strong>
+                      <small>
+                        {financeDay(row.due)} ·{" "}
+                        {row.due < data.asOf ? "출금 확인 필요" : "예정"}
+                      </small>
+                    </span>
+                    <MoneyAmount value={row.amount} />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+
+      <details className="finance-panel finance-checklist">
+        <summary className="finance-disclosure">
+          <span>
+            <ChevronDown size={16} aria-hidden="true" />
+            월말 점검
+          </span>
+        </summary>
+        <ul>
+          <li>
+            <FinanceSectionLink to="/recurring">
+              미확정 납입 확인 · {data.pending.length}건
+            </FinanceSectionLink>
+          </li>
+          <li>
+            <FinanceSectionLink to="/accounts">
+              CMA 실제 잔액 대조
+            </FinanceSectionLink>
+          </li>
+          <li>
+            <FinanceSectionLink to={ledger}>
+              수입·지출·이체 누락 확인
+            </FinanceSectionLink>
+          </li>
+          <li>
+            <FinanceSectionLink to="/reports">
+              월말 기준 보고서 저장
+            </FinanceSectionLink>
+          </li>
+        </ul>
+      </details>
     </main>
   );
 }
@@ -535,4 +584,8 @@ export async function clientLoader({
   serverLoader,
 }: Route.ClientLoaderArgs) {
   return cachedPage(request, serverLoader);
+}
+
+export async function clientAction({ serverAction }: Route.ClientActionArgs) {
+  return uncachedAction(serverAction);
 }

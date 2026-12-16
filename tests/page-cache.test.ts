@@ -51,3 +51,17 @@ test("화면 캐시는 만료·저장·실패 후 갱신하고 이전 요청이 
   assert.equal(await cachedPage(request, load), 6);
   clearPageCache();
 });
+
+test("홈 거래 입력과 수정은 각각 필요한 데이터를 불러온다", async () => {
+  clearPageCache();
+  let calls = 0;
+  const load = async () => ++calls;
+  const get = (search: string) =>
+    cachedPage(new Request(`http://localhost/${search}`), load);
+  assert.equal(await get(""), 1);
+  assert.equal(await get("?add=1"), 2);
+  assert.equal(await get("?edit=one"), 3);
+  assert.equal(await get("?edit=two"), 4);
+  assert.equal(await get("?edit=one"), 3);
+  clearPageCache();
+});

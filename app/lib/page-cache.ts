@@ -29,7 +29,7 @@ export async function cachedPage<T>(
   load: () => Promise<T>,
 ): Promise<T> {
   const url = new URL(request.url);
-  url.searchParams.delete("edit");
+  if (url.pathname === "/ledger") url.searchParams.delete("edit");
   const key = url.pathname + url.search;
   const entry = entries.get(key);
   if (entry && entry.expires > Date.now()) return entry.value as T;
