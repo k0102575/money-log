@@ -1,6 +1,7 @@
 import { requestSessions } from "../app/lib/request-session.server";
 import { createRequestHandler } from "react-router";
 import { syncCardStatements } from "../app/lib/card-statements.server";
+import { syncHealthNotices } from "../app/lib/health-notices.server";
 import { gmailConfigured } from "../app/lib/gmail-statements.server";
 const robotsTag = "noindex, nofollow";
 const handle = createRequestHandler(
@@ -13,15 +14,24 @@ export default {
       console.warn("Card statement sync skipped: Gmail bindings are missing.");
       return;
     }
-    const { imported, revisions, issues } = await syncCardStatements(
-      env.DB,
-      env,
-    );
-    console.info("Card statement sync finished.", {
-      imported,
-      revisions,
-      issues: issues.length,
-    });
+    const [cards, health] = await Promise.allSettled([
+      syncCardStatements(env.DB, env),
+      syncHealthNotices(env.DB, env),
+    ]);
+    if (cards.status === "fulfilled") {
+      const { imported, revisions, issues } = cards.value;
+      console.info("Card statement sync finished.", {
+        imported,
+        revisions,
+        issues: issues.length,
+      });
+    }
+    if (health.status === "fulfilled")
+      console.info("Health insurance notice sync finished.", health.value);
+    if (cards.status === "rejected" || health.status === "rejected")
+      throw new Error(
+        `Gmail sync failed: cards=${cards.status}, health=${health.status}`,
+      );
   },
   async fetch(request) {
     try {
