@@ -56,8 +56,25 @@ export { shouldRevalidate } from "~/lib/revalidation";
 
 export async function loader({ request }: Route.LoaderArgs) {
   await requireSession(request);
-  const query = new URL(request.url).searchParams;
-  return ledgerFormData(bindings().DB, ledgerMonth(query.get("month")));
+  const month = ledgerMonth(new URL(request.url).searchParams.get("month"));
+  const { DB } = bindings();
+  const lowerBound =
+    month === today().slice(0, 7) ? ledgerStart : `${month}-01`;
+  const [data, pending] = await Promise.all([
+    ledgerFormData(DB, month),
+    DB.prepare(
+      `
+      SELECT COUNT(*) AS count FROM (
+        SELECT due_on FROM card_statements WHERE transaction_id IS NULL AND amount>0
+        UNION ALL
+        SELECT due_on FROM health_notices WHERE transaction_id IS NULL AND amount>0
+      ) WHERE due_on>=? AND substr(due_on,1,7)<=?
+    `,
+    )
+      .bind(lowerBound, month)
+      .first<{ count: number }>(),
+  ]);
+  return { ...data, pendingWithdrawals: pending?.count ?? 0 };
 }
 
 export async function action({ request }: Route.ActionArgs) {
@@ -258,7 +275,6 @@ export default function Ledger() {
         title="월별 가계부"
         actions={
           <>
-            <Button variant="outline" asChild><Link to="/ledger/cards">카드 명세서</Link></Button>
             <RefreshData compact />
             <Button
               ref={addTrigger}
@@ -397,6 +413,26 @@ export default function Ledger() {
           </p>
         </details>
       </section>
+
+      {data.pendingWithdrawals > 0 ? (
+        <Link
+          to={`/ledger/withdrawals?month=${month}`}
+          className="finance-pending"
+        >
+          <CalendarClock size={17} aria-hidden="true" />
+          <span>
+            출금 확인 <strong>{data.pendingWithdrawals}건</strong>
+          </span>
+          <ChevronRight size={16} aria-hidden="true" />
+        </Link>
+      ) : (
+        <Link
+          to={`/ledger/withdrawals?month=${month}`}
+          className="flex w-fit items-center gap-1 self-start text-sm text-muted-foreground hover:underline"
+        >
+          출금 확인 <ChevronRight size={14} aria-hidden="true" />
+        </Link>
+      )}
 
       {data.pendingSavings > 0 && (
         <Link to={`/recurring?month=${month}`} className="finance-pending">

@@ -13,8 +13,9 @@ export function gmailConfigured(env: GmailSettings) {
   );
 }
 
-export async function readGmailStatements(
+export async function readGmailLabel(
   env: GmailSettings,
+  labelName: string,
   request = fetch,
   importedIds?: ReadonlySet<string>,
 ) {
@@ -53,9 +54,9 @@ export async function readGmailStatements(
   const { labels } = await get<{ labels?: { id: string; name: string }[] }>(
     "labels",
   );
-  const label = labels?.find((entry) => entry.name === "카드명세서");
+  const label = labels?.find((entry) => entry.name === labelName);
   if (!label)
-    throw new InputError("연결된 Gmail에 카드명세서 라벨이 없습니다.");
+    throw new InputError(`연결된 Gmail에 ${labelName} 라벨이 없습니다.`);
 
   const messages: { id: string; raw: string }[] = [];
   let pageToken: string | undefined;
@@ -76,6 +77,20 @@ export async function readGmailStatements(
     }
     pageToken = page.nextPageToken;
   } while (pageToken);
+  return messages;
+}
+
+export async function readGmailStatements(
+  env: GmailSettings,
+  request = fetch,
+  importedIds?: ReadonlySet<string>,
+) {
+  const messages = await readGmailLabel(
+    env,
+    "카드명세서",
+    request,
+    importedIds,
+  );
   return messages.map(({ id, raw }) => ({
     id,
     files: extractGmailAttachments(raw),

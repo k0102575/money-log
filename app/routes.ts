@@ -13,7 +13,13 @@ export default [
     route("accounts/new", "routes/account-new.tsx"),
     route("accounts/:accountId", "routes/account-detail.tsx"),
     route("ledger", "routes/ledger.tsx"),
-    route("ledger/cards", "routes/card-statements.tsx"),
+    route("ledger/withdrawals", "routes/withdrawals.tsx"),
+    route("ledger/cards", "routes/withdrawal-redirect.ts", {
+      id: "legacy-card-statements",
+    }),
+    route("ledger/health", "routes/withdrawal-redirect.ts", {
+      id: "legacy-health-notices",
+    }),
     route("recurring", "routes/recurring.tsx"),
     route("reports", "routes/reports.tsx"),
     route("reports/:reportId", "routes/report-detail.tsx"),
