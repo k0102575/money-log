@@ -80,6 +80,23 @@ export default function CardStatements({
   const imported =
     actionData && "imported" in actionData ? actionData.imported : undefined;
   const activeAccounts = accounts.filter((account) => !account.archived_at);
+  const cashManagementAccounts = activeAccounts.filter(
+    (account) => account.account_type === "cma",
+  );
+  const defaultCma =
+    cashManagementAccounts.length === 1 ? cashManagementAccounts[0] : undefined;
+  const currentDate = today();
+  const orderedStatements = [...statements].sort(
+    (left, right) =>
+      Number(
+        !right.transaction_id &&
+          right.amount > 0 &&
+          right.due_on <= currentDate,
+      ) -
+      Number(
+        !left.transaction_id && left.amount > 0 && left.due_on <= currentDate,
+      ),
+  );
   const accountNames = new Map(
     accounts.map((account) => [account.id, account.alias]),
   );
@@ -98,13 +115,13 @@ export default function CardStatements({
         <Form method="post" className="flex flex-wrap items-center gap-3">
           {csrf}
           <Button name="intent" value="import" disabled={busy || !connected}>
-            Gmail에서 가져오기
+            Gmail 지금 가져오기
           </Button>
           <span className="text-sm text-muted-foreground">
             {connected
               ? replay
                 ? "12월 Gmail 응답 재현"
-                : "카드명세서 라벨"
+                : "매일 오전 9시·오후 6시 자동 가져오기 (한국 시간)"
               : "Gmail 연결과 명세서 비밀번호 설정이 필요해요."}
           </span>
         </Form>
@@ -133,11 +150,20 @@ export default function CardStatements({
       {!statements.length && (
         <p className="text-muted-foreground">가져온 카드 명세서가 없어요.</p>
       )}
-      {statements.map((statement) => {
+      {orderedStatements.map((statement) => {
         const matches = candidates.filter(
           (row) => row.statement_id === statement.id,
         );
         const discrepancy = statement.amount !== statement.detail_total;
+        const canConfirm =
+          !statement.transaction_id &&
+          !discrepancy &&
+          !statement.revision_pending &&
+          statement.amount > 0;
+        const quickAccount =
+          canConfirm && statement.due_on <= currentDate && !matches.length
+            ? defaultCma
+            : undefined;
         return (
           <article
             key={statement.id}
@@ -161,7 +187,9 @@ export default function CardStatements({
                     ? `출금 확인 · ${statement.confirmed_on} · ${won(statement.confirmed_amount ?? 0)}`
                     : statement.amount === 0
                       ? "청구액 없음"
-                      : "출금 확인 대기"}
+                      : statement.due_on > currentDate
+                        ? "출금 예정"
+                        : "출금 확인 대기"}
                 </p>
               </div>
             </header>
@@ -231,6 +259,30 @@ export default function CardStatements({
                 명세서 청구액과 차이가 있어요.
               </p>
             )}
+            {quickAccount && (
+              <Form method="post" className="flex flex-wrap items-center gap-3">
+                {csrf}
+                <input type="hidden" name="statement_id" value={statement.id} />
+                <input
+                  type="hidden"
+                  name="occurred_on"
+                  value={statement.due_on}
+                />
+                <input type="hidden" name="amount" value={statement.amount} />
+                <input
+                  type="hidden"
+                  name="account_id"
+                  value={quickAccount.id}
+                />
+                <Button name="intent" value="confirm" disabled={busy}>
+                  실제 출금 확인
+                </Button>
+                <p className="text-sm text-muted-foreground">
+                  {quickAccount.alias} · {statement.due_on} ·{" "}
+                  {won(statement.amount)}
+                </p>
+              </Form>
+            )}
             <details className="rounded-lg border p-3">
               <summary className="cursor-pointer font-medium">
                 이용 상세 {statement.details.length}행
@@ -255,120 +307,115 @@ export default function CardStatements({
                 ))}
               </ul>
             </details>
-            {!statement.transaction_id &&
-              !discrepancy &&
-              !statement.revision_pending &&
-              statement.amount > 0 && (
-                <>
-                  {matches.length > 0 && (
-                    <Form method="post" className="grid gap-2">
-                      {csrf}
-                      <input
-                        type="hidden"
-                        name="statement_id"
-                        value={statement.id}
-                      />
-                      <label htmlFor={`existing-${statement.id}`}>
-                        이미 기록한 지출
-                      </label>
-                      <div className="flex flex-wrap gap-2">
-                        <select
-                          id={`existing-${statement.id}`}
-                          name="existing_id"
-                          required
-                          defaultValue=""
-                          className="min-h-10 min-w-0 max-w-full rounded-md border bg-background px-2"
-                        >
-                          <option value="" disabled>
-                            기존 지출 선택
+            {canConfirm && (
+              <>
+                {matches.length > 0 && (
+                  <Form method="post" className="grid gap-2">
+                    {csrf}
+                    <input
+                      type="hidden"
+                      name="statement_id"
+                      value={statement.id}
+                    />
+                    <label htmlFor={`existing-${statement.id}`}>
+                      이미 기록한 지출
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      <select
+                        id={`existing-${statement.id}`}
+                        name="existing_id"
+                        required
+                        defaultValue=""
+                        className="min-h-10 min-w-0 max-w-full rounded-md border bg-background px-2"
+                      >
+                        <option value="" disabled>
+                          기존 지출 선택
+                        </option>
+                        {matches.map((row) => (
+                          <option key={row.id} value={row.id}>
+                            {row.occurred_on} ·{" "}
+                            {accountNames.get(row.account_id)} ·{" "}
+                            {row.category || row.note || "지출"} ·{" "}
+                            {won(row.amount_krw)}
                           </option>
-                          {matches.map((row) => (
-                            <option key={row.id} value={row.id}>
-                              {row.occurred_on} ·{" "}
-                              {accountNames.get(row.account_id)} ·{" "}
-                              {row.category || row.note || "지출"} ·{" "}
-                              {won(row.amount_krw)}
-                            </option>
-                          ))}
-                        </select>
-                        <Button
-                          variant="outline"
-                          name="intent"
-                          value="confirm"
-                          disabled={busy}
-                        >
-                          기존 거래 연결
-                        </Button>
-                      </div>
-                    </Form>
-                  )}
-                  <details open={!matches.length}>
-                    <summary className="cursor-pointer font-medium">
-                      새 출금 기록
-                    </summary>
-                    <Form
-                      method="post"
-                      className="mt-3 grid gap-3 sm:grid-cols-3"
-                    >
-                      {csrf}
-                      <input
-                        type="hidden"
-                        name="statement_id"
-                        value={statement.id}
-                      />
-                      <label className="grid min-w-0 gap-1">
-                        실제 출금일
-                        <input
-                          type="date"
-                          name="occurred_on"
-                          required
-                          max={today()}
-                          defaultValue={statement.due_on}
-                          className="min-h-10 min-w-0 rounded-md border bg-background px-2"
-                        />
-                      </label>
-                      <label className="grid min-w-0 gap-1">
-                        실제 출금액
-                        <input
-                          name="amount"
-                          inputMode="numeric"
-                          required
-                          defaultValue={statement.amount.toLocaleString(
-                            "ko-KR",
-                          )}
-                          className="min-h-10 min-w-0 rounded-md border bg-background px-2"
-                        />
-                      </label>
-                      <label className="grid min-w-0 gap-1">
-                        출금 계좌
-                        <select
-                          name="account_id"
-                          required
-                          defaultValue={activeAccounts[0]?.id ?? ""}
-                          className="min-h-10 min-w-0 rounded-md border bg-background px-2"
-                        >
-                          {!activeAccounts.length && (
-                            <option value="">사용 가능한 계좌가 없어요</option>
-                          )}
-                          {activeAccounts.map((account) => (
-                            <option key={account.id} value={account.id}>
-                              {account.alias}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
+                        ))}
+                      </select>
                       <Button
-                        className="sm:justify-self-start"
+                        variant="outline"
                         name="intent"
                         value="confirm"
-                        disabled={busy || !activeAccounts.length}
+                        disabled={busy}
                       >
-                        출금 확정
+                        기존 거래 연결
                       </Button>
-                    </Form>
-                  </details>
-                </>
-              )}
+                    </div>
+                  </Form>
+                )}
+                <details open={!matches.length && !quickAccount}>
+                  <summary className="cursor-pointer font-medium">
+                    {quickAccount ? "출금 정보 수정 후 확인" : "새 출금 기록"}
+                  </summary>
+                  <Form
+                    method="post"
+                    className="mt-3 grid gap-3 sm:grid-cols-3"
+                  >
+                    {csrf}
+                    <input
+                      type="hidden"
+                      name="statement_id"
+                      value={statement.id}
+                    />
+                    <label className="grid min-w-0 gap-1">
+                      실제 출금일
+                      <input
+                        type="date"
+                        name="occurred_on"
+                        required
+                        max={currentDate}
+                        defaultValue={statement.due_on}
+                        className="min-h-10 min-w-0 rounded-md border bg-background px-2"
+                      />
+                    </label>
+                    <label className="grid min-w-0 gap-1">
+                      실제 출금액
+                      <input
+                        name="amount"
+                        inputMode="numeric"
+                        required
+                        defaultValue={statement.amount.toLocaleString("ko-KR")}
+                        className="min-h-10 min-w-0 rounded-md border bg-background px-2"
+                      />
+                    </label>
+                    <label className="grid min-w-0 gap-1">
+                      출금 계좌
+                      <select
+                        name="account_id"
+                        required
+                        defaultValue={activeAccounts[0]?.id ?? ""}
+                        className="min-h-10 min-w-0 rounded-md border bg-background px-2"
+                      >
+                        {!activeAccounts.length && (
+                          <option value="">사용 가능한 계좌가 없어요</option>
+                        )}
+                        {activeAccounts.map((account) => (
+                          <option key={account.id} value={account.id}>
+                            {account.alias}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <Button
+                      className="sm:justify-self-start"
+                      name="intent"
+                      value="confirm"
+                      disabled={busy || !activeAccounts.length}
+                    >
+                      출금 확정
+                    </Button>
+                  </Form>
+                </details>
+              </>
+            )}
           </article>
         );
       })}

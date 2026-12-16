@@ -33,11 +33,12 @@ export async function importCardStatements(
   db: D1Database,
   env: GmailSettings & { CARD_STATEMENT_PASSWORD?: string },
   request?: typeof fetch,
+  importedIds?: ReadonlySet<string>,
 ) {
   const password = env.CARD_STATEMENT_PASSWORD;
   if (!password)
     throw new InputError("명세서 비밀번호가 서버에 설정되어 있지 않습니다.");
-  const messages = await readGmailStatements(env, request);
+  const messages = await readGmailStatements(env, request, importedIds);
   let imported = 0;
   let revisions = 0;
   const issues: string[] = [];
@@ -119,6 +120,26 @@ export async function importCardStatements(
     }
   }
   return { imported, revisions, issues: [...new Set(issues)] };
+}
+
+export async function syncCardStatements(
+  db: D1Database,
+  env: GmailSettings & { CARD_STATEMENT_PASSWORD?: string },
+) {
+  const { results } = await db
+    .prepare(
+      `
+    SELECT source_id FROM card_statements
+    UNION SELECT source_id FROM card_statement_revisions
+  `,
+    )
+    .all<{ source_id: string }>();
+  return importCardStatements(
+    db,
+    env,
+    undefined,
+    new Set(results.map(({ source_id }) => source_id)),
+  );
 }
 
 export async function cardStatementPage(db: D1Database) {

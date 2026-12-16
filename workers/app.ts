@@ -1,11 +1,28 @@
 import { requestSessions } from "../app/lib/request-session.server";
 import { createRequestHandler } from "react-router";
+import { syncCardStatements } from "../app/lib/card-statements.server";
+import { gmailConfigured } from "../app/lib/gmail-statements.server";
 const robotsTag = "noindex, nofollow";
 const handle = createRequestHandler(
   () => import("virtual:react-router/server-build"),
   import.meta.env.MODE,
 );
 export default {
+  async scheduled(_controller, env) {
+    if (!gmailConfigured(env) || !env.CARD_STATEMENT_PASSWORD) {
+      console.warn("Card statement sync skipped: Gmail bindings are missing.");
+      return;
+    }
+    const { imported, revisions, issues } = await syncCardStatements(
+      env.DB,
+      env,
+    );
+    console.info("Card statement sync finished.", {
+      imported,
+      revisions,
+      issues: issues.length,
+    });
+  },
   async fetch(request) {
     try {
       const response = await requestSessions.run(new Map(), () =>

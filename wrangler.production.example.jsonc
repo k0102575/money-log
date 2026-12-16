@@ -10,5 +10,6 @@
     "database_id": "REPLACE_WITH_PRODUCTION_D1_ID",
     "migrations_dir": "migrations"
   }],
+  "triggers": { "crons": ["0 0,9 * * *"] },
   "observability": { "enabled": false }
 }

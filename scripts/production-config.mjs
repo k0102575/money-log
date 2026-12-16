@@ -30,6 +30,7 @@ writeFileSync(
           migrations_dir: "migrations",
         },
       ],
+      triggers: { crons: ["0 0,9 * * *"] },
       observability: { enabled: false },
     },
     null,

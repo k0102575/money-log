@@ -13,7 +13,11 @@ export function gmailConfigured(env: GmailSettings) {
   );
 }
 
-export async function readGmailStatements(env: GmailSettings, request = fetch) {
+export async function readGmailStatements(
+  env: GmailSettings,
+  request = fetch,
+  importedIds?: ReadonlySet<string>,
+) {
   if (
     !env.GMAIL_CLIENT_ID ||
     !env.GMAIL_CLIENT_SECRET ||
@@ -63,6 +67,7 @@ export async function readGmailStatements(env: GmailSettings, request = fetch) {
       nextPageToken?: string;
     }>(`messages?${query}`);
     for (const { id } of page.messages ?? []) {
+      if (importedIds?.has(id)) continue;
       const { raw } = await get<{ raw?: string }>(
         `messages/${encodeURIComponent(id)}?format=raw`,
       );
