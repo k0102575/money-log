@@ -59,12 +59,26 @@ async function readSession(request: Request) {
     .bind(await sha(token), new Date().toISOString(), AUTH_VERSION)
     .first<Session>();
 }
+export function loginDestination(value: string) {
+  return value === "/ledger/withdrawals" ||
+    value === "/notifications" ||
+    /^\/recurring(?:\?month=\d{4}-(?:0[1-9]|1[0-2]))?$/.test(value)
+    ? value
+    : "/";
+}
+
 export async function requireSession(request: Request) {
   const s = await session(request);
-  if (!s) throw redirect("/login");
+  if (!s) {
+    const url = new URL(request.url);
+    const next = loginDestination(url.pathname + url.search);
+    throw redirect(
+      next === "/" ? "/login" : `/login?next=${encodeURIComponent(next)}`,
+    );
+  }
   return s;
 }
-export async function mutation(request: Request, form: FormData) {
+export async function mutation(request: Request, form: Pick<FormData, "get">) {
   const s = await session(request);
   if (!s)
     throw new Response(
@@ -134,7 +148,7 @@ export async function login(request: Request, form: FormData) {
       created,
     ),
   ]);
-  return redirect("/", {
+  return redirect(loginDestination(String(form.get("next") ?? "")), {
     headers: { "Set-Cookie": sessionCookie(request, token) },
   });
 }

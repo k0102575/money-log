@@ -4,12 +4,17 @@ import {
   readGmailLabel,
   type GmailSettings,
 } from "./gmail-statements.server.ts";
-import { extractHealthNotice, healthNoticeLink } from "./health-notice.ts";
+import {
+  extractHealthNotice,
+  healthNoticeLink,
+  scheduledHealthWithdrawal,
+} from "./health-notice.ts";
 
 const expenseAccounts = "'checking','cma','cash','other'";
 const matchingExpense = `
   t.kind='expense' AND t.amount_krw=n.amount
-  AND t.occurred_on BETWEEN date(n.due_on,'-7 days') AND date(n.due_on,'+14 days')
+  AND t.occurred_on BETWEEN date(coalesce(n.withdrawal_on,n.due_on),'-7 days')
+    AND date(coalesce(n.withdrawal_on,n.due_on),'+14 days')
   AND NOT EXISTS (SELECT 1 FROM card_statements WHERE transaction_id=t.id)
   AND NOT EXISTS (SELECT 1 FROM health_notices WHERE transaction_id=t.id)
 `;
@@ -17,6 +22,7 @@ const matchingExpense = `
 type HealthRow = {
   billing_month: string;
   due_on: string;
+  withdrawal_on: string | null;
   amount: number;
   transaction_id: string | null;
   occurred_on: string | null;
@@ -25,7 +31,10 @@ type HealthRow = {
 
 export async function syncHealthNotices(
   db: D1Database,
-  env: GmailSettings & { CARD_STATEMENT_PASSWORD?: string },
+  env: GmailSettings & {
+    CARD_STATEMENT_PASSWORD?: string;
+    HEALTH_WITHDRAWAL_DAY?: string;
+  },
   request = fetch,
 ) {
   const password = env.CARD_STATEMENT_PASSWORD;
@@ -69,7 +78,7 @@ export async function syncHealthNotices(
     let pdf: ArrayBuffer;
     try {
       const response = await request(link, {
-        redirect: "error",
+        redirect: "manual",
         signal: AbortSignal.timeout(20_000),
       });
       if (!response.ok) throw new Error("Download failed");
@@ -114,12 +123,19 @@ export async function syncHealthNotices(
       db
         .prepare(
           `
-        INSERT INTO health_notices (billing_month,due_on,amount,source_id) VALUES (?,?,?,?)
-        ON CONFLICT(billing_month) DO UPDATE SET due_on=excluded.due_on, amount=excluded.amount, source_id=excluded.source_id
+        INSERT INTO health_notices (billing_month,due_on,amount,source_id,withdrawal_on) VALUES (?,?,?,?,?)
+        ON CONFLICT(billing_month) DO UPDATE SET due_on=excluded.due_on, amount=excluded.amount,
+          source_id=excluded.source_id, withdrawal_on=coalesce(health_notices.withdrawal_on,excluded.withdrawal_on)
         WHERE health_notices.transaction_id IS NULL AND health_notices.amount=0 AND excluded.amount>0
       `,
         )
-        .bind(notice.billingMonth, notice.dueOn, notice.amount, source_id),
+        .bind(
+          notice.billingMonth,
+          notice.dueOn,
+          notice.amount,
+          source_id,
+          scheduledHealthWithdrawal(notice, env.HEALTH_WITHDRAWAL_DAY),
+        ),
       db
         .prepare(
           "UPDATE health_notice_imports SET status='done',pdf=NULL,updated_at=CURRENT_TIMESTAMP WHERE source_id=?",
@@ -170,6 +186,27 @@ export async function healthNoticePage(db: D1Database) {
     }[],
     blocked: blocked.results as { status: string; count: number }[],
   };
+}
+
+export async function saveHealthWithdrawalDate(db: D1Database, form: FormData) {
+  const month = textValue(form, "billing_month", true, 7);
+  const date = textValue(form, "withdrawal_on", false, 10);
+  if (
+    date &&
+    (!/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      !Number.isFinite(Date.parse(date)) ||
+      new Date(date).toISOString().slice(0, 10) !== date ||
+      date < ledgerStart)
+  )
+    throw new InputError("자동출금 예정일을 확인해 주세요.");
+  const saved = await db
+    .prepare(
+      "UPDATE health_notices SET withdrawal_on=? WHERE billing_month=? AND amount>0 AND transaction_id IS NULL",
+    )
+    .bind(date || null, month)
+    .run();
+  if (!saved.meta.changes)
+    throw new InputError("예정일을 저장할 확인 대기 보험료가 없습니다.");
 }
 
 export async function confirmHealthNotice(db: D1Database, form: FormData) {

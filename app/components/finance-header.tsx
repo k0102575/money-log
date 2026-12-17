@@ -7,10 +7,12 @@ export function FinanceHeader({
   title,
   context,
   actions,
+  mobileActions,
 }: {
   title: string;
   context?: ReactNode;
   actions: ReactNode;
+  mobileActions?: ReactNode;
 }) {
   return (
     <header className="finance-header">
@@ -21,7 +23,10 @@ export function FinanceHeader({
           </span>
           money log
         </Link>
-        <AccountSettings />
+        <div className="flex items-center gap-1">
+          {mobileActions}
+          <AccountSettings />
+        </div>
       </div>
       <div className="finance-header-main">
         <div>

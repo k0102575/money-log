@@ -2,6 +2,7 @@ import { Form, Link, useNavigation, useRouteLoaderData } from "react-router";
 import type { Route } from "./+types/withdrawals";
 import { ActionError } from "~/components/forms";
 import { HealthWithdrawal } from "~/components/health-withdrawal";
+import { PushSettings } from "~/components/push-settings";
 import { FinanceHeader } from "~/components/finance-header";
 import { Button } from "~/components/ui/button";
 import { actionFailure } from "~/lib/actions.server";
@@ -18,6 +19,7 @@ import { gmailConfigured } from "~/lib/gmail-statements.server";
 import {
   confirmHealthNotice,
   healthNoticePage,
+  saveHealthWithdrawalDate,
   syncHealthNotices,
 } from "~/lib/health-notices.server";
 import { ledgerMonth } from "~/lib/ledger.server";
@@ -89,6 +91,9 @@ export async function action({ request }: Route.ActionArgs) {
               : ["건강보험료 고지서를 가져오지 못했어요."]),
           ],
         };
+      case "health-withdrawal-date":
+        await saveHealthWithdrawalDate(env.DB, form);
+        return { withdrawalDateSaved: true };
       case "confirm-health":
         await confirmHealthNotice(env.DB, form);
         return { confirmed: true };
@@ -177,13 +182,16 @@ export default function Withdrawals({
       !statement.revision_pending &&
       statement.amount > 0;
     const quickAccount =
-      canConfirm && statement.due_on <= currentDate && !matches.length
+      canConfirm &&
+      statement.expectedWithdrawal <= currentDate &&
+      !matches.length
         ? defaultCma
         : undefined;
     return (
       <article
         key={statement.id}
-        className="grid gap-4 rounded-xl border bg-card p-4 sm:p-6"
+        id={`withdrawal-card:${statement.id}`}
+        className="scroll-mt-4 grid gap-4 rounded-xl border bg-card p-4 sm:p-6"
       >
         <header className="flex flex-wrap items-start justify-between gap-2">
           <div>
@@ -191,6 +199,11 @@ export default function Withdrawals({
             <p className="text-sm text-muted-foreground">
               명세서 결제일 {statement.due_on}
             </p>
+            {statement.expectedWithdrawal !== statement.due_on && (
+              <p className="text-sm text-muted-foreground">
+                출금 예정일 {statement.expectedWithdrawal}
+              </p>
+            )}
           </div>
           <div className="sm:text-right">
             <p className="font-semibold tabular-nums">
@@ -201,7 +214,7 @@ export default function Withdrawals({
                 ? `출금 확인 · ${statement.confirmed_on} · ${won(statement.confirmed_amount ?? 0)}`
                 : statement.amount === 0
                   ? "청구액 없음"
-                  : statement.due_on > currentDate
+                  : statement.expectedWithdrawal > currentDate
                     ? "출금 예정"
                     : "출금 확인 대기"}
             </p>
@@ -221,6 +234,12 @@ export default function Withdrawals({
                 결제일 {statement.due_on} → {revision.due_on} · 청구액{" "}
                 {won(statement.amount)} → {won(revision.amount)}
               </p>
+              {statement.expectedWithdrawal !== revision.expectedWithdrawal && (
+                <p className="text-sm">
+                  출금 예정일 {statement.expectedWithdrawal} →{" "}
+                  {revision.expectedWithdrawal}
+                </p>
+              )}
               <p className="text-sm">
                 정정 내역 {revision.details.length}행 · 상세 결제액{" "}
                 {won(revision.detail_total)}
@@ -269,14 +288,18 @@ export default function Withdrawals({
           <Form method="post" className="flex flex-wrap items-center gap-3">
             {csrf}
             <input type="hidden" name="statement_id" value={statement.id} />
-            <input type="hidden" name="occurred_on" value={statement.due_on} />
+            <input
+              type="hidden"
+              name="occurred_on"
+              value={statement.expectedWithdrawal}
+            />
             <input type="hidden" name="amount" value={statement.amount} />
             <input type="hidden" name="account_id" value={quickAccount.id} />
             <Button name="intent" value="confirm" disabled={busy}>
               실제 출금 확인
             </Button>
             <p className="text-sm text-muted-foreground">
-              {quickAccount.alias} · {statement.due_on} ·{" "}
+              {quickAccount.alias} · {statement.expectedWithdrawal} ·{" "}
               {won(statement.amount)}
             </p>
           </Form>
@@ -359,8 +382,8 @@ export default function Withdrawals({
                     required
                     max={currentDate}
                     defaultValue={
-                      statement.due_on <= currentDate
-                        ? statement.due_on
+                      statement.expectedWithdrawal <= currentDate
+                        ? statement.expectedWithdrawal
                         : currentDate
                     }
                     className="min-h-10 min-w-0 rounded-md border bg-background px-2"
@@ -420,6 +443,7 @@ export default function Withdrawals({
           </Button>
         }
       />
+      <PushSettings csrf={session?.csrf ?? ""} />
       {(actionData || health.blocked.length > 0) && (
         <div>
           <ActionError
@@ -434,6 +458,11 @@ export default function Withdrawals({
                 <p key={issue}>{issue}</p>
               ))}
             </div>
+          )}
+          {actionData && "withdrawalDateSaved" in actionData && (
+            <p role="status" className="mt-3">
+              자동출금 예정일을 저장했어요.
+            </p>
           )}
           {actionData && "confirmed" in actionData && (
             <p role="status" className="mt-3">

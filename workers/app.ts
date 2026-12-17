@@ -3,35 +3,54 @@ import { createRequestHandler } from "react-router";
 import { syncCardStatements } from "../app/lib/card-statements.server";
 import { syncHealthNotices } from "../app/lib/health-notices.server";
 import { gmailConfigured } from "../app/lib/gmail-statements.server";
+import {
+  scheduledJobs,
+  type ScheduledPushSettings,
+} from "../app/lib/push-schedule.server";
 const robotsTag = "noindex, nofollow";
 const handle = createRequestHandler(
   () => import("virtual:react-router/server-build"),
   import.meta.env.MODE,
 );
+async function syncGmail(env: Env) {
+  if (!gmailConfigured(env) || !env.CARD_STATEMENT_PASSWORD) {
+    console.warn("Card statement sync skipped: Gmail bindings are missing.");
+    return;
+  }
+  const [cards, health] = await Promise.allSettled([
+    syncCardStatements(env.DB, env),
+    syncHealthNotices(env.DB, env),
+  ]);
+  if (cards.status === "fulfilled") {
+    const { imported, revisions, issues } = cards.value;
+    console.info("Card statement sync finished.", {
+      imported,
+      revisions,
+      issues: issues.length,
+    });
+  }
+  if (health.status === "fulfilled")
+    console.info("Health insurance notice sync finished.", health.value);
+  if (cards.status === "rejected" || health.status === "rejected")
+    throw new Error(
+      `Gmail sync failed: cards=${cards.status}, health=${health.status}`,
+    );
+}
+
 export default {
-  async scheduled(_controller, env) {
-    if (!gmailConfigured(env) || !env.CARD_STATEMENT_PASSWORD) {
-      console.warn("Card statement sync skipped: Gmail bindings are missing.");
-      return;
-    }
-    const [cards, health] = await Promise.allSettled([
-      syncCardStatements(env.DB, env),
-      syncHealthNotices(env.DB, env),
-    ]);
-    if (cards.status === "fulfilled") {
-      const { imported, revisions, issues } = cards.value;
-      console.info("Card statement sync finished.", {
-        imported,
-        revisions,
-        issues: issues.length,
-      });
-    }
-    if (health.status === "fulfilled")
-      console.info("Health insurance notice sync finished.", health.value);
-    if (cards.status === "rejected" || health.status === "rejected")
+  async scheduled(controller, env) {
+    const jobs = scheduledJobs(env, controller.scheduledTime, () =>
+      syncGmail(env),
+    );
+    const results = await Promise.allSettled(jobs.map(({ job }) => job));
+    const failures = jobs.filter((_, i) => results[i].status === "rejected");
+    if (failures.length) {
+      for (const result of results)
+        if (result.status === "rejected") console.error(result.reason);
       throw new Error(
-        `Gmail sync failed: cards=${cards.status}, health=${health.status}`,
+        `Scheduled jobs failed: ${failures.map(({ name }) => name).join(", ")}`,
       );
+    }
   },
   async fetch(request) {
     try {
@@ -67,4 +86,4 @@ export default {
       );
     }
   },
-} satisfies ExportedHandler<Env>;
+} satisfies ExportedHandler<Env & ScheduledPushSettings>;

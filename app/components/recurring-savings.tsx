@@ -9,6 +9,7 @@ import {
 } from "~/components/forms";
 import { Button } from "~/components/ui/button";
 import { Form, Link, useActionData } from "react-router";
+import { financeMonth } from "~/components/finance-view";
 import { MoneyInput } from "~/components/money-input";
 import {
   Sheet,
@@ -77,7 +78,7 @@ function CmaFundingFields({ options }: { options: Record<string, string> }) {
 }
 
 export function RecurringSavings({
-  data: { accounts, month, plans, rules, rows },
+  data: { accounts, month, plans, rules, rows, preview },
 }: {
   data: Awaited<ReturnType<typeof loader>>;
 }) {
@@ -121,19 +122,25 @@ export function RecurringSavings({
     <section id="planned-savings" className="space-y-4">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h2 className="section-title">이번 달 납입</h2>
-          <p className="helper mt-1">은행에서 출금된 뒤 납입을 확인하세요.</p>
+          <h2 className="section-title">
+            {preview ? `${financeMonth(month)} 예정 납입` : "이번 달 납입"}
+          </h2>
+          {!preview && (
+            <p className="helper mt-1">은행에서 출금된 뒤 납입을 확인하세요.</p>
+          )}
         </div>
-        <Button
-          variant="outline"
-          onClick={() => {
-            setDestinationId("");
-            setPanel("new");
-          }}
-        >
-          <Plus aria-hidden="true" />
-          추가
-        </Button>
+        {!preview && (
+          <Button
+            variant="outline"
+            onClick={() => {
+              setDestinationId("");
+              setPanel("new");
+            }}
+          >
+            <Plus aria-hidden="true" />
+            추가
+          </Button>
+        )}
       </div>
       {schedules.length === 0 && (
         <div className="rounded-xl border border-dashed p-6 text-center">
@@ -161,7 +168,11 @@ export function RecurringSavings({
                   ? "시작 전"
                   : "납입 없음";
           return (
-            <Card key={rule.destination_id} className="py-0">
+            <Card
+              key={rule.destination_id}
+              id={`saving-${rule.destination_id}`}
+              className="scroll-mt-4 py-0"
+            >
               <CardContent className="space-y-5 p-5">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
@@ -248,42 +259,45 @@ export function RecurringSavings({
                         </Submit>
                       </Form>
                     ))}
-                <div className="flex gap-2 border-t pt-4">
-                  {plan && !plan.blocked && !transaction && (
-                    <Button
-                      className="flex-1"
-                      onClick={() =>
-                        setConfirmId(
-                          confirmId === rule.destination_id
-                            ? null
-                            : rule.destination_id,
-                        )
-                      }
-                    >
-                      {confirmId === rule.destination_id
-                        ? "확인 취소"
-                        : "납입 확인"}
-                    </Button>
-                  )}
-                  {transaction && (
-                    <Button variant="outline" className="flex-1" asChild>
-                      <Link
-                        to={`/ledger?month=${transaction.occurred_on.slice(0, 7)}&edit=${encodeURIComponent(transaction.id)}#transaction-form`}
+                {!preview && (
+                  <div className="flex gap-2 border-t pt-4">
+                    {plan && !plan.blocked && !transaction && (
+                      <Button
+                        className="flex-1"
+                        onClick={() =>
+                          setConfirmId(
+                            confirmId === rule.destination_id
+                              ? null
+                              : rule.destination_id,
+                          )
+                        }
                       >
-                        거래 보기
-                      </Link>
+                        {confirmId === rule.destination_id
+                          ? "확인 취소"
+                          : "납입 확인"}
+                      </Button>
+                    )}
+                    {transaction && (
+                      <Button variant="outline" className="flex-1" asChild>
+                        <Link
+                          to={`/ledger?month=${transaction.occurred_on.slice(0, 7)}&edit=${encodeURIComponent(transaction.id)}#transaction-form`}
+                        >
+                          거래 보기
+                        </Link>
+                      </Button>
+                    )}
+                    <Button
+                      variant="outline"
+                      className={!plan ? "w-full" : ""}
+                      onClick={() => openManage(rule.destination_id)}
+                    >
+                      <MoreHorizontal aria-hidden="true" />
+                      관리
                     </Button>
-                  )}
-                  <Button
-                    variant="outline"
-                    className={!plan ? "w-full" : ""}
-                    onClick={() => openManage(rule.destination_id)}
-                  >
-                    <MoreHorizontal aria-hidden="true" />
-                    관리
-                  </Button>
-                </div>
-                {plan &&
+                  </div>
+                )}
+                {!preview &&
+                  plan &&
                   !plan.blocked &&
                   !transaction &&
                   confirmId === rule.destination_id && (

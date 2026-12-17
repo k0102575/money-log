@@ -1,3 +1,4 @@
+import { nextKoreanBankDay } from "./korean-bank-days.ts";
 import { decryptSeedCbc } from "./seed.ts";
 
 export type CardIssuer = "woori" | "hyundai";
@@ -10,6 +11,7 @@ export type CardDetail = {
 export type CardStatement = {
   issuer: CardIssuer;
   dueOn: string;
+  withdrawalOn: string | null;
   amount: number;
   details: CardDetail[];
   detailTotal: number;
@@ -94,6 +96,59 @@ function won(value: string | undefined) {
     : NaN;
 }
 
+export function cardWithdrawalDate(dueOn: string, withdrawalOn: string | null) {
+  return withdrawalOn ?? nextKoreanBankDay(dueOn);
+}
+
+export function statementWithdrawalDate(text: string, dueOn: string) {
+  const dates = new Set<string>();
+  const [dueYear, dueMonth] = dueOn.split("-").map(Number);
+  const dueTime = Date.parse(dueOn);
+  const labels =
+    /(?:실제\s*)?(?:(?:자동\s*)?(?:출금|인출)\s*(?:예정\s*)?|자동\s*이체\s*(?:예정\s*)?|(?:이체|납부)\s*예정\s*)(?:일자|일)\s*[:：]?\s*/g;
+  for (const label of text.matchAll(labels)) {
+    const after = text.slice(label.index + label[0].length);
+    const absolute =
+      /^(20\d{2})\s*(?:년|[./-])\s*(\d{1,2})\s*(?:월|[./-])\s*(\d{1,2})(?!\d)/.exec(
+        after,
+      );
+    const partial = /^(\d{1,2})\s*(?:월|[./-])\s*(\d{1,2})(?!\d)/.exec(after);
+    const dayOnly = /^(\d{1,2})\s*일/.exec(after);
+    const candidates = absolute
+      ? [[Number(absolute[1]), Number(absolute[2]), Number(absolute[3])]]
+      : partial
+        ? [dueYear - 1, dueYear, dueYear + 1].map((year) => [
+            year,
+            Number(partial[1]),
+            Number(partial[2]),
+          ])
+        : dayOnly
+          ? [-1, 0, 1].map((offset) => {
+              const month = new Date(
+                Date.UTC(dueYear, dueMonth - 1 + offset, 1),
+              );
+              return [
+                month.getUTCFullYear(),
+                month.getUTCMonth() + 1,
+                Number(dayOnly[1]),
+              ];
+            })
+          : [];
+    const valid = candidates.flatMap(([year, month, day]) => {
+      const date = new Date(Date.UTC(year, month - 1, day));
+      return date.getUTCMonth() + 1 === month && date.getUTCDate() === day
+        ? [date]
+        : [];
+    });
+    valid.sort(
+      (a, b) =>
+        Math.abs(a.getTime() - dueTime) - Math.abs(b.getTime() - dueTime),
+    );
+    if (valid[0]) dates.add(valid[0].toISOString().slice(0, 10));
+  }
+  return dates.size === 1 ? [...dates][0] : null;
+}
+
 export async function extractCardStatement(
   issuer: CardIssuer,
   bytes: Uint8Array,
@@ -118,7 +173,8 @@ export async function extractCardStatement(
       amount: won(row[woori ? 2 : 3]),
       charged: won(row.at(woori ? -1 : -3)),
     }));
-  const heading = visible(html).slice(0, 1500);
+  const text = visible(html);
+  const heading = text.slice(0, 1500);
   const amount = won(
     woori
       ? heading.match(/결제금액\s*([\d,]+)\s*원/)?.[1]
@@ -154,6 +210,7 @@ export async function extractCardStatement(
   return {
     issuer,
     dueOn,
+    withdrawalOn: statementWithdrawalDate(text, dueOn),
     amount,
     details,
     detailTotal: details.reduce((total, row) => total + row.charged, 0),

@@ -11,6 +11,7 @@ import {
 } from "~/components/ui/sheet";
 import { ThemeToggle } from "~/components/theme";
 import type { loader } from "~/routes/shell";
+import { version } from "../../package.json";
 
 export function AccountSettings() {
   const data = useRouteLoaderData<typeof loader>("routes/shell");
@@ -34,7 +35,7 @@ export function AccountSettings() {
           </SheetDescription>
         </SheetHeader>
         <div className="space-y-6 px-4 pb-6">
-          <p className="helper">Money Log · v1.0.0</p>
+          <p className="helper">Money Log · v{version}</p>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span className="text-sm font-medium">화면 테마</span>
             <ThemeToggle />

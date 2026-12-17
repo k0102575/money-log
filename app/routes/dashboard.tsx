@@ -14,6 +14,7 @@ import { Link, useActionData, useLoaderData, useNavigate } from "react-router";
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  Bell,
   CalendarClock,
   ChevronDown,
   CircleCheck,
@@ -155,6 +156,16 @@ const accountColors = [
   "#c0ace5",
 ];
 
+function NotificationsLink({ className }: { className?: string }) {
+  return (
+    <Button asChild variant="outline" size="icon" className={className}>
+      <Link to="/notifications" aria-label="알림">
+        <Bell aria-hidden="true" />
+      </Link>
+    </Button>
+  );
+}
+
 export default function Dashboard() {
   const data = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
@@ -218,6 +229,7 @@ export default function Dashboard() {
       <FinanceHeader
         title="자산 현황"
         context={<time dateTime={data.asOf}>{financeDay(data.asOf)} 기준</time>}
+        mobileActions={<NotificationsLink />}
         actions={
           <>
             <RefreshData compact />
@@ -231,6 +243,7 @@ export default function Dashboard() {
                 <Plus aria-hidden="true" /> 거래 추가
               </Link>
             </Button>
+            <NotificationsLink className="finance-icon-button hidden md:inline-flex" />
           </>
         }
       />

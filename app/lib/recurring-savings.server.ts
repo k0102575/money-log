@@ -7,15 +7,17 @@ import { savingsDueDate, type SavingsRule } from "./recurring-savings.ts";
 
 const monthPattern = /^\d{4}-(0[1-9]|1[0-2])$/;
 
-export async function listSavingsRules(db: D1Database) {
-  return (
-    await db
-      .prepare("SELECT * FROM recurring_savings ORDER BY effective_month DESC")
-      .all<SavingsRule>()
-  ).results;
+export function savingsRulesQuery(db: D1Database) {
+  return db.prepare(
+    "SELECT * FROM recurring_savings ORDER BY effective_month DESC",
+  );
 }
 
-function savingsId(destinationId: string, month: string) {
+export async function listSavingsRules(db: D1Database) {
+  return (await savingsRulesQuery(db).all<SavingsRule>()).results;
+}
+
+export function savingsId(destinationId: string, month: string) {
   return `saving:${month}:${destinationId}`;
 }
 
@@ -54,7 +56,7 @@ export function projectSavings(
     Transaction,
     "id" | "occurred_on" | "amount_krw" | "account_id"
   >[],
-  accounts?: Account[],
+  accounts?: Pick<Account, "id" | "archived_at">[],
 ) {
   const effective = new Map<string, SavingsRule>();
   for (const rule of rules) {
@@ -330,7 +332,7 @@ export async function savingsPageData(
     db.prepare(
       "SELECT * FROM accounts ORDER BY archived_at IS NOT NULL,created_at,id",
     ),
-    db.prepare("SELECT * FROM recurring_savings ORDER BY effective_month DESC"),
+    savingsRulesQuery(db),
     db
       .prepare(
         "SELECT id,occurred_on,amount_krw,account_id FROM ledger_transactions WHERE id>=? AND id<?",

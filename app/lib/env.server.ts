@@ -10,5 +10,7 @@ export function bindings() {
     GMAIL_REFRESH_TOKEN?: string;
     CARD_STATEMENT_PASSWORD?: string;
     CARD_GMAIL_REPLAY_PORT?: string;
+    PUSH_VAPID_JWK?: string;
+    HEALTH_WITHDRAWAL_DAY?: string;
   };
 }

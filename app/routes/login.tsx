@@ -7,17 +7,20 @@ import {
   Form,
 } from "react-router";
 import type { Route } from "./+types/login";
-import { login, secure, session } from "~/lib/auth.server";
+import { login, loginDestination, secure, session } from "~/lib/auth.server";
 import { randomToken } from "~/lib/crypto";
 import { ActionError, Submit } from "~/components/forms";
 import { Input } from "~/components/ui/input";
 import { ThemeToggle } from "~/components/theme";
 import { ArrowUpRight, LockKeyhole, Wallet } from "lucide-react";
 export async function loader({ request }: Route.LoaderArgs) {
-  if (await session(request)) return redirect("/");
+  const next = loginDestination(
+    new URL(request.url).searchParams.get("next") ?? "",
+  );
+  if (await session(request)) return redirect(next);
   const csrf = randomToken();
   return data(
-    { csrf },
+    { csrf, next },
     {
       headers: {
         "Set-Cookie": `money-login=${csrf}; Path=/; HttpOnly; SameSite=Strict; Max-Age=3600${secure(request) ? "; Secure" : ""}`,
@@ -37,7 +40,7 @@ export async function action({ request }: Route.ActionArgs) {
   }
 }
 export default function Login() {
-  const { csrf } = useLoaderData<typeof loader>();
+  const { csrf, next } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   return (
     <main className="min-h-svh flex flex-col bg-background">
@@ -88,6 +91,7 @@ export default function Login() {
             <ActionError error={result?.error} />
             <Form method="post" className="space-y-5">
               <input type="hidden" name="login_csrf" value={csrf} />
+              <input type="hidden" name="next" value={next} />
               <label className="field">
                 비밀번호
                 <Input

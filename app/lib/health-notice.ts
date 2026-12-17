@@ -7,6 +7,30 @@ export type HealthNotice = {
   amount: number;
 };
 
+export function scheduledHealthWithdrawal(
+  notice: HealthNotice,
+  preferredDay?: string,
+) {
+  if (preferredDay !== "10" || notice.amount <= 0) return null;
+
+  const [year, month] = notice.billingMonth.split("-").map(Number);
+  const regularDate = new Date(Date.UTC(year, month, 10))
+    .toISOString()
+    .slice(0, 10);
+  // Regular collection follows the adjusted due date on the next month's notice.
+  if (
+    notice.dueOn.slice(0, 7) !== regularDate.slice(0, 7) ||
+    notice.dueOn < regularDate
+  )
+    return null;
+
+  const date = new Date(notice.dueOn);
+  const weekday = date.getUTCDay();
+  if (weekday === 6) date.setUTCDate(date.getUTCDate() + 2);
+  if (weekday === 0) date.setUTCDate(date.getUTCDate() + 1);
+  return date.toISOString().slice(0, 10);
+}
+
 export function healthNoticeLink(raw: string) {
   const message = new TextDecoder().decode(decodeBase64(raw));
   const head = message.split(/\r?\n\r?\n/, 1)[0].replace(/\r?\n[ \t]+/g, " ");

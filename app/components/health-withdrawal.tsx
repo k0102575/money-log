@@ -31,8 +31,8 @@ export function HealthWithdrawal({
   );
   return (
     <article
-      key={notice.billing_month}
-      className="grid gap-4 rounded-xl border bg-card p-4 sm:p-6"
+      id={`withdrawal-health:${notice.billing_month}`}
+      className="scroll-mt-4 grid gap-4 rounded-xl border bg-card p-4 sm:p-6"
     >
       <header className="flex flex-wrap justify-between gap-2">
         <div>
@@ -42,6 +42,11 @@ export function HealthWithdrawal({
           <p className="text-sm text-muted-foreground">
             납부기한 {notice.due_on}
           </p>
+          {notice.withdrawal_on && (
+            <p className="text-sm text-muted-foreground">
+              자동출금 예정일 {notice.withdrawal_on}
+            </p>
+          )}
         </div>
         <div className="sm:text-right">
           <p className="font-semibold tabular-nums">{won(notice.amount)}</p>
@@ -56,6 +61,28 @@ export function HealthWithdrawal({
       </header>
       {notice.amount > 0 && !notice.transaction_id && (
         <>
+          <Form method="post" className="flex flex-wrap items-end gap-2">
+            {csrf}
+            {month}
+            <label className="grid gap-1">
+              자동출금 예정일
+              <input
+                className={control}
+                type="date"
+                name="withdrawal_on"
+                key={notice.withdrawal_on}
+                defaultValue={notice.withdrawal_on ?? ""}
+              />
+            </label>
+            <Button
+              variant="outline"
+              name="intent"
+              value="health-withdrawal-date"
+              disabled={busy}
+            >
+              예정일 저장
+            </Button>
+          </Form>
           {possible.length > 0 && (
             <Form method="post" className="grid gap-2">
               {csrf}

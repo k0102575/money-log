@@ -9,6 +9,7 @@ export default [
   route("logout", "routes/logout.tsx"),
   layout("routes/shell.tsx", [
     index("routes/dashboard.tsx"),
+    route("notifications", "routes/notifications.tsx"),
     route("accounts", "routes/accounts.tsx"),
     route("accounts/new", "routes/account-new.tsx"),
     route("accounts/:accountId", "routes/account-detail.tsx"),
@@ -24,6 +25,7 @@ export default [
     route("reports", "routes/reports.tsx"),
     route("reports/:reportId", "routes/report-detail.tsx"),
   ]),
+  route("push/subscription", "routes/push-subscription.ts"),
   route("transactions.csv", "routes/transactions-csv.ts"),
   route("reports/:reportId/download", "routes/download.ts"),
 ] satisfies RouteConfig;

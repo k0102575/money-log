@@ -29,14 +29,20 @@ import {
 
 export async function loader({ request }: Route.LoaderArgs) {
   await requireSession(request);
-  const month = ledgerMonth(new URL(request.url).searchParams.get("month"));
+  const requested = new URL(request.url).searchParams.get("month");
+  const currentMonth = today().slice(0, 7);
+  const preview =
+    !!requested &&
+    /^\d{4}-(0[1-9]|1[0-2])$/.test(requested) &&
+    requested > currentMonth;
+  const month = preview ? requested : ledgerMonth(requested);
   const { DB } = bindings();
   const { accounts, rules, plans, rows } = await savingsPageData(
     DB,
     month,
-    "link-candidates",
+    preview ? false : "link-candidates",
   );
-  return { accounts, rules, month, plans, rows };
+  return { accounts, rules, month, plans, rows, preview };
 }
 
 export async function action({ request }: Route.ActionArgs) {
@@ -44,7 +50,13 @@ export async function action({ request }: Route.ActionArgs) {
     const form = await request.formData();
     await mutation(request, form);
     const { DB } = bindings();
-    const month = ledgerMonth(String(form.get("month") ?? ""));
+    const requested = String(form.get("month") ?? "");
+    if (
+      /^\d{4}-(0[1-9]|1[0-2])$/.test(requested) &&
+      requested > today().slice(0, 7)
+    )
+      throw new InputError("미래 월은 예정 납입만 조회할 수 있어요.");
+    const month = ledgerMonth(requested);
     switch (form.get("intent")) {
       case "stop-savings":
       case "delete-savings":
@@ -84,7 +96,6 @@ export default function Recurring() {
             name="month"
             required
             min={ledgerStart.slice(0, 7)}
-            max={today().slice(0, 7)}
             defaultValue={data.month}
             key={data.month}
           />
@@ -95,9 +106,11 @@ export default function Recurring() {
       </Form>
       <ActionError error={result?.error} />
       <RecurringSavings data={data} />
-      <Button variant="outline" asChild>
-        <Link to={`/ledger?month=${data.month}`}>이 달의 가계부 보기</Link>
-      </Button>
+      {!data.preview && (
+        <Button variant="outline" asChild>
+          <Link to={`/ledger?month=${data.month}`}>이 달의 가계부 보기</Link>
+        </Button>
+      )}
     </main>
   );
 }
