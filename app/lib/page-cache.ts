@@ -14,6 +14,9 @@ if (typeof window !== "undefined") {
     channel.onmessage = clearPageCache;
   }
   window.addEventListener("focus", clearPageCache);
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) clearPageCache();
+  });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") clearPageCache();
   });
@@ -36,7 +39,8 @@ export async function cachedPage<T>(
   const version = generation;
   const promise = load().then((value) => {
     if (version === generation && !request.signal.aborted) {
-      if (entries.size >= 20) entries.delete(entries.keys().next().value!);
+      if (!entries.has(key) && entries.size >= 20)
+        entries.delete(entries.keys().next().value!);
       entries.set(key, { value, expires: Date.now() + lifetime });
     }
     return value;

@@ -9,8 +9,8 @@ export function bindings() {
     GMAIL_CLIENT_SECRET?: string;
     GMAIL_REFRESH_TOKEN?: string;
     CARD_STATEMENT_PASSWORD?: string;
-    CARD_GMAIL_REPLAY_PORT?: string;
     PUSH_VAPID_JWK?: string;
+    PUSH_SCHEDULE_ENABLED?: string;
     HEALTH_WITHDRAWAL_DAY?: string;
   };
 }

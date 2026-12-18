@@ -232,7 +232,11 @@ export async function saveTransaction(
   if (transactionId) {
     const result = await db
       .prepare(
-        "UPDATE ledger_transactions SET occurred_on=?,kind=?,amount_krw=?,account_id=?,destination_id=?,category=?,note=?,version=version+1 WHERE id=? AND version=?",
+        `UPDATE ledger_transactions SET occurred_on=?,kind=?,amount_krw=?,account_id=?,destination_id=?,category=?,note=?,version=version+1
+        WHERE id=? AND version=? AND (?='expense' OR (
+          NOT EXISTS (SELECT 1 FROM card_statements WHERE transaction_id=ledger_transactions.id)
+          AND NOT EXISTS (SELECT 1 FROM health_notices WHERE transaction_id=ledger_transactions.id)
+        ))`,
       )
       .bind(
         occurredOn,
@@ -244,11 +248,12 @@ export async function saveTransaction(
         note,
         transactionId,
         version,
+        kind,
       )
       .run();
     if (!result.meta.changes)
       throw new ConflictError(
-        "거래가 변경되었습니다. 새로고침 후 다시 확인해 주세요.",
+        "거래가 변경됐거나 출금 확인에 연결된 지출입니다. 연결된 출금은 지출 유형을 유지해 주세요.",
       );
   } else {
     const requestKey = recurringId ?? textValue(form, "request_key", true, 36);

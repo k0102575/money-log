@@ -10,7 +10,7 @@ import { mutation, requireSession } from "~/lib/auth.server";
 import {
   cardStatementPage,
   confirmCardStatement,
-  importCardStatements,
+  syncCardStatements,
   reviewCardRevision,
 } from "~/lib/card-statements.server";
 import { won, InputError, today } from "~/lib/domain";
@@ -24,12 +24,12 @@ import {
 } from "~/lib/health-notices.server";
 import { ledgerMonth } from "~/lib/ledger.server";
 import { uncachedAction } from "~/lib/page-cache";
+import { pushConfiguration } from "~/lib/web-push.server";
 import type { loader as shellLoader } from "./shell";
 
 export async function loader({ request }: Route.LoaderArgs) {
   await requireSession(request);
   const env = bindings();
-  const replay = import.meta.env.DEV && Boolean(env.CARD_GMAIL_REPLAY_PORT);
   const [cards, health] = await Promise.all([
     cardStatementPage(env.DB),
     healthNoticePage(env.DB),
@@ -38,7 +38,7 @@ export async function loader({ request }: Route.LoaderArgs) {
     ...cards,
     health,
     month: ledgerMonth(new URL(request.url).searchParams.get("month")),
-    replay,
+    pushPublicKey: pushConfiguration(env)?.publicKey,
     connected: gmailConfigured(env) && Boolean(env.CARD_STATEMENT_PASSWORD),
   };
 }
@@ -50,22 +50,9 @@ export async function action({ request }: Route.ActionArgs) {
     const env = bindings();
     switch (form.get("intent")) {
       case "import":
-        const port = import.meta.env.DEV
-          ? env.CARD_GMAIL_REPLAY_PORT
-          : undefined;
-        const request =
-          port && /^\d{4,5}$/.test(port)
-            ? (((input, init) => {
-                const url = new URL(String(input));
-                return fetch(
-                  `http://127.0.0.1:${port}${url.pathname}${url.search}`,
-                  init,
-                );
-              }) as typeof fetch)
-            : undefined;
         const [cards, health] = await Promise.allSettled([
-          importCardStatements(env.DB, env, request),
-          syncHealthNotices(env.DB, env, request),
+          syncCardStatements(env.DB, env),
+          syncHealthNotices(env.DB, env),
         ]);
         return {
           imported:
@@ -128,7 +115,7 @@ export default function Withdrawals({
     health,
     month,
     connected,
-    replay,
+    pushPublicKey,
   } = loaderData;
   const session = useRouteLoaderData<typeof shellLoader>("routes/shell");
   const busy = useNavigation().state !== "idle";
@@ -443,7 +430,7 @@ export default function Withdrawals({
           </Button>
         }
       />
-      <PushSettings csrf={session?.csrf ?? ""} />
+      <PushSettings csrf={session?.csrf ?? ""} publicKey={pushPublicKey} />
       {(actionData || health.blocked.length > 0) && (
         <div>
           <ActionError
@@ -508,9 +495,7 @@ export default function Withdrawals({
           </Button>
           <span className="text-sm text-muted-foreground">
             {connected
-              ? replay
-                ? "12월 Gmail 응답 재현"
-                : "매일 오전 9시·오후 6시 자동 가져오기 (한국 시간)"
+              ? "매일 오전 9시·오후 6시 자동 가져오기 (한국 시간)"
               : "Gmail 연결과 명세서 비밀번호 설정이 필요해요."}
           </span>
         </Form>

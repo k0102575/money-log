@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { ArrowLeft } from "lucide-react";
+import { MobileBrand } from "~/components/finance-header";
 
 export function PageHeader({
   title,
@@ -17,6 +18,7 @@ export function PageHeader({
 }) {
   return (
     <header className="mb-6 space-y-4">
+      <MobileBrand />
       {back && (
         <Link
           to={back.to}

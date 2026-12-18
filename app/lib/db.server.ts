@@ -90,13 +90,20 @@ export async function snapshot(
   db: D1Database,
   asOf: string,
   ledgerScope: boolean | "all" = false,
+  includeProducts = true,
 ): Promise<Snapshot> {
   dateValue(asOf);
   const result = await db.batch([
     db.prepare("SELECT * FROM accounts ORDER BY created_at,id"),
     db.prepare("SELECT * FROM account_observations"),
-    db.prepare("SELECT * FROM investment_products ORDER BY created_at,id"),
-    db.prepare("SELECT * FROM product_observations"),
+    ...(includeProducts
+      ? [
+          db.prepare(
+            "SELECT * FROM investment_products ORDER BY created_at,id",
+          ),
+          db.prepare("SELECT * FROM product_observations"),
+        ]
+      : []),
     ...(ledgerScope && asOf >= ledgerStart
       ? [
           db
@@ -112,12 +119,17 @@ export async function snapshot(
   ]);
   return {
     asOf,
-    transactions: result[4]?.results as unknown as Transaction[] | undefined,
+    transactions: result[includeProducts ? 4 : 2]?.results as unknown as
+      Transaction[] | undefined,
     generatedAt: now(),
     accounts: result[0].results as unknown as Account[],
     observations: result[1].results as unknown as Observation[],
-    products: result[2].results as unknown as Product[],
-    quantities: result[3].results as unknown as ProductObservation[],
+    products: includeProducts
+      ? (result[2].results as unknown as Product[])
+      : [],
+    quantities: includeProducts
+      ? (result[3].results as unknown as ProductObservation[])
+      : [],
   };
 }
 function guard(db: D1Database, a: Account, form: FormData) {

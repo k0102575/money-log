@@ -216,3 +216,76 @@ test("기존 이체를 연결하면 금액이 중복되지 않고 연결한 두 
   await deleteTransaction(db, form(deletion));
   assert.equal(currentRows().length, 0);
 });
+
+test("card and health withdrawals cannot share one ledger entry; actual amounts can be corrected", async (t) => {
+  const { db, sql, close } = testDb();
+  t.after(close);
+  const { cardStatementPage, confirmCardStatement } =
+    await import("../app/lib/card-statements.server.ts");
+  const { confirmHealthNotice, healthNoticePage } =
+    await import("../app/lib/health-notices.server.ts");
+  const account = await createAccount(
+    db,
+    form({
+      alias: "테스트 출금",
+      institution: "테스트 은행",
+      account_type: "checking",
+      tracking_start_date: "2026-11-01",
+    }),
+  );
+  const expense = crypto.randomUUID();
+  const base = {
+    account_id: account,
+    occurred_on: "2026-11-10",
+    amount: 10000,
+    kind: "expense",
+  };
+  await saveTransaction(db, form({ ...base, request_key: expense }));
+  sql.exec(`
+    INSERT INTO health_notice_imports(source_id,status) VALUES ('health-source','done');
+    INSERT INTO health_notices(billing_month,due_on,amount,source_id) VALUES ('2026-10','2026-11-10',10000,'health-source');
+    INSERT INTO card_statements(id,issuer,due_on,amount,detail_total,detail_json,source_id,fingerprint)
+    VALUES ('card-id','woori','2026-11-10',10000,10000,'[]','card-source','fingerprint');
+  `);
+  await confirmHealthNotice(
+    db,
+    form({ billing_month: "2026-10", existing_id: expense }),
+  );
+  assert.equal((await cardStatementPage(db)).candidates.length, 0);
+  await assert.rejects(
+    confirmCardStatement(
+      db,
+      form({ statement_id: "card-id", existing_id: expense }),
+    ),
+  );
+  await assert.rejects(
+    saveTransaction(
+      db,
+      form({ ...base, transaction_id: expense, version: 1, kind: "income" }),
+    ),
+    /지출/,
+  );
+  await saveTransaction(
+    db,
+    form({ ...base, transaction_id: expense, version: 1, amount: 11000 }),
+  );
+  assert.equal((await healthNoticePage(db)).notices[0].amount_krw, 11000);
+  await deleteTransaction(db, form({ transaction_id: expense, version: 2 }));
+  assert.equal((await healthNoticePage(db)).notices[0].transaction_id, null);
+  await confirmCardStatement(db, form({ ...base, statement_id: "card-id" }));
+  await confirmCardStatement(db, form({ ...base, statement_id: "card-id" }));
+  assert.equal(
+    (await cardStatementPage(db)).statements[0].transaction_id,
+    "card:card-id",
+  );
+  await assert.rejects(
+    confirmHealthNotice(
+      db,
+      form({ billing_month: "2026-10", existing_id: "card:card-id" }),
+    ),
+  );
+  assert.equal(
+    sql.prepare("SELECT count(*) AS n FROM ledger_transactions").get()?.n,
+    1,
+  );
+});

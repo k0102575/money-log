@@ -1,6 +1,8 @@
 import { shouldRevalidate as defaultRevalidation } from "~/lib/revalidation";
 import type { ShouldRevalidateFunction } from "react-router";
 export const shouldRevalidate: ShouldRevalidateFunction = (args) => {
+  if (!args.formMethod && args.currentUrl.pathname !== args.nextUrl.pathname)
+    return true;
   if (!args.formMethod && args.currentUrl.href !== args.nextUrl.href)
     return false;
   return defaultRevalidation(args);

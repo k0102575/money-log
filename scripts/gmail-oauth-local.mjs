@@ -127,7 +127,7 @@ async function main() {
       GMAIL_CLIENT_SECRET: installed.client_secret,
       GMAIL_REFRESH_TOKEN: refresh_token,
     };
-    const keys = new Set([...Object.keys(values), "CARD_GMAIL_REPLAY_PORT"]);
+    const keys = new Set(Object.keys(values));
     const kept = previous
       .split(/\r?\n/)
       .filter(

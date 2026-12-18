@@ -1,44 +1,14 @@
 import { DatabaseSync } from "node:sqlite";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 export function testDb(seedLegacyData?: (sql: DatabaseSync) => void) {
   const sql = new DatabaseSync(":memory:");
-  sql.exec(
-    readFileSync(
-      new URL("../migrations/0001_initial.sql", import.meta.url),
-      "utf8",
-    ),
-  );
-  sql.exec(
-    readFileSync(
-      new URL("../migrations/0002_transactions.sql", import.meta.url),
-      "utf8",
-    ),
-  );
-  sql.exec(
-    readFileSync(
-      new URL("../migrations/0003_balance_cutoff.sql", import.meta.url),
-      "utf8",
-    ),
-  );
-  sql.exec(
-    readFileSync(
-      new URL("../migrations/0004_recurring_savings.sql", import.meta.url),
-      "utf8",
-    ),
-  );
-  seedLegacyData?.(sql);
-  sql.exec(
-    readFileSync(
-      new URL("../migrations/0005_last_data_update.sql", import.meta.url),
-      "utf8",
-    ),
-  );
-  sql.exec(
-    readFileSync(
-      new URL("../migrations/0006_linked_transactions.sql", import.meta.url),
-      "utf8",
-    ),
-  );
+  const migrations = new URL("../migrations/", import.meta.url);
+  for (const migration of readdirSync(migrations)
+    .filter((name) => name.endsWith(".sql"))
+    .sort()) {
+    if (migration.startsWith("0005_")) seedLegacyData?.(sql);
+    sql.exec(readFileSync(new URL(migration, migrations), "utf8"));
+  }
   const prepare = (text: string) => {
     let args: unknown[] = [];
     const query = {
@@ -59,11 +29,19 @@ export function testDb(seedLegacyData?: (sql: DatabaseSync) => void) {
       },
       execute() {
         const statement = sql.prepare(text);
-        return {
-          results: statement.columns().length
-            ? statement.all(...(args as never[]))
-            : (statement.run(...(args as never[])), []),
-        };
+        if (statement.columns().length) {
+          const results = statement.all(...(args as never[]));
+          return {
+            results,
+            meta: {
+              changes: /^\s*SELECT/i.test(text)
+                ? 0
+                : Number(sql.prepare("SELECT changes() AS n").get()?.n),
+            },
+          };
+        }
+        const result = statement.run(...(args as never[]));
+        return { results: [], meta: { changes: Number(result.changes) } };
       },
     };
     return query;

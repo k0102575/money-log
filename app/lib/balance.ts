@@ -19,7 +19,11 @@ export function balanceHistory(
     .sort((a, b) => a.as_of_date.localeCompare(b.as_of_date));
   const movements = new Map<string, bigint>();
   for (const row of transactions) {
-    if (row.occurred_on > asOf) continue;
+    if (
+      row.occurred_on > asOf ||
+      (row.account_id !== accountId && row.destination_id !== accountId)
+    )
+      continue;
     let change = 0n;
     if (row.account_id === accountId) {
       change +=

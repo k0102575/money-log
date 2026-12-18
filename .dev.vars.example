@@ -3,8 +3,16 @@
 PASSWORD_HASH=""
 AUTH_VERSION="1"
 
-# 카드 명세서 가져오기를 사용할 때만 설정합니다.
+# 카드·건강보험료 가져오기를 사용할 때만 설정합니다.
 GMAIL_CLIENT_ID=""
 GMAIL_CLIENT_SECRET=""
 GMAIL_REFRESH_TOKEN=""
 CARD_STATEMENT_PASSWORD=""
+
+# 건강보험료 자동출금일 추정을 사용할 때만 설정합니다 (선택).
+HEALTH_WITHDRAWAL_DAY=""
+
+# HTTPS 아이폰 웹 푸시용 설정 (선택).
+# APP_ORIGIN="https://example.invalid"
+PUSH_VAPID_JWK=""
+PUSH_SCHEDULE_ENABLED="0"

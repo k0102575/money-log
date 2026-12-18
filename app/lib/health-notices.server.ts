@@ -42,15 +42,20 @@ export async function syncHealthNotices(
   const state = await db
     .prepare("SELECT source_id FROM health_notice_imports")
     .all<{ source_id: string }>();
-  const messages = await readGmailLabel(
+  const messages = readGmailLabel(
     env,
     "보험명세서",
     request,
     new Set(state.results.map((x) => x.source_id)),
   );
   let issues = 0;
-  for (const { id, raw } of messages) {
-    const link = healthNoticeLink(raw);
+  for await (const { id, raw } of messages) {
+    let link;
+    try {
+      link = healthNoticeLink(raw);
+    } catch {
+      // Malformed MIME data cannot provide a safe download target.
+    }
     if (!link) {
       await db
         .prepare(
@@ -262,9 +267,10 @@ export async function confirmHealthNotice(db: D1Database, form: FormData) {
       db
         .prepare(
           `UPDATE health_notices SET transaction_id=? WHERE billing_month=? AND transaction_id IS NULL
-        AND EXISTS (SELECT 1 FROM ledger_transactions WHERE id=?)`,
+        AND amount>0 AND EXISTS (SELECT 1 FROM ledger_transactions WHERE id=? AND kind='expense')
+        AND NOT EXISTS (SELECT 1 FROM card_statements WHERE transaction_id=?)`,
         )
-        .bind(transactionId, month, transactionId),
+        .bind(transactionId, month, transactionId, transactionId),
     ]);
   }
   const saved = await db

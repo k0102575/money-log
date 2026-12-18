@@ -193,20 +193,6 @@ test("service worker displays generic notices and only opens the two app destina
 test("evening jobs wait for imported withdrawals, isolate Gmail failure, and deduplicate per subscription", async (t) => {
   const { db, sql, close } = testDb();
   t.after(close);
-  for (const migration of [
-    "0007_card_statements",
-    "0008_card_statement_revisions",
-    "0009_health_insurance_notices",
-    "0010_web_push",
-    "0011_card_withdrawal_dates",
-  ])
-    sql.exec(
-      readFileSync(
-        new URL(`../migrations/${migration}.sql`, import.meta.url),
-        "utf8",
-      ),
-    );
-
   const { subscription, decrypt } = receiver();
   sql
     .prepare(

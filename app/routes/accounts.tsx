@@ -16,7 +16,6 @@ import {
   today,
   won,
 } from "~/lib/domain";
-import { AccountSettings } from "~/components/account-settings";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent } from "~/components/ui/card";
 import { Badge } from "~/components/ui/badge";
@@ -63,7 +62,6 @@ export default function Accounts() {
         description="흩어진 계좌와 보유 상품을 한곳에서 확인하세요."
         actions={
           <>
-            <AccountSettings />
             <Button variant="outline" asChild>
               <Link to="/reports">
                 <FileDown />

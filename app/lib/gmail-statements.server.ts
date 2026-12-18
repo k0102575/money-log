@@ -1,5 +1,4 @@
 import { InputError } from "./domain.ts";
-import { extractGmailAttachments } from "./card-statement.ts";
 
 export type GmailSettings = {
   GMAIL_CLIENT_ID?: string;
@@ -13,7 +12,7 @@ export function gmailConfigured(env: GmailSettings) {
   );
 }
 
-export async function readGmailLabel(
+export async function* readGmailLabel(
   env: GmailSettings,
   labelName: string,
   request = fetch,
@@ -27,6 +26,7 @@ export async function readGmailLabel(
     throw new InputError("Money Log의 Gmail 연결이 설정되어 있지 않습니다.");
   const auth = await request("https://oauth2.googleapis.com/token", {
     method: "POST",
+    signal: AbortSignal.timeout(15_000),
     body: new URLSearchParams({
       client_id: env.GMAIL_CLIENT_ID,
       client_secret: env.GMAIL_CLIENT_SECRET,
@@ -44,6 +44,7 @@ export async function readGmailLabel(
       "https://gmail.googleapis.com/gmail/v1/users/me/" + path,
       {
         headers: { Authorization: `Bearer ${access_token}` },
+        signal: AbortSignal.timeout(15_000),
       },
     );
     if (!response.ok)
@@ -58,7 +59,6 @@ export async function readGmailLabel(
   if (!label)
     throw new InputError(`연결된 Gmail에 ${labelName} 라벨이 없습니다.`);
 
-  const messages: { id: string; raw: string }[] = [];
   let pageToken: string | undefined;
   do {
     const query = new URLSearchParams({ labelIds: label.id, maxResults: "50" });
@@ -73,26 +73,8 @@ export async function readGmailLabel(
         `messages/${encodeURIComponent(id)}?format=raw`,
       );
       if (!raw) throw new InputError("Gmail 명세서 원본을 확인할 수 없습니다.");
-      messages.push({ id, raw });
+      yield { id, raw };
     }
     pageToken = page.nextPageToken;
   } while (pageToken);
-  return messages;
-}
-
-export async function readGmailStatements(
-  env: GmailSettings,
-  request = fetch,
-  importedIds?: ReadonlySet<string>,
-) {
-  const messages = await readGmailLabel(
-    env,
-    "카드명세서",
-    request,
-    importedIds,
-  );
-  return messages.map(({ id, raw }) => ({
-    id,
-    files: extractGmailAttachments(raw),
-  }));
 }

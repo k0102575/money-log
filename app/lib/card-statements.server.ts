@@ -1,6 +1,7 @@
 import {
   cardWithdrawalDate,
   extractCardStatement,
+  extractGmailAttachments,
   type CardDetail,
   type CardIssuer,
 } from "./card-statement.ts";
@@ -13,7 +14,7 @@ import {
 } from "./domain.ts";
 import { ledgerStart } from "./ledger.ts";
 import {
-  readGmailStatements,
+  readGmailLabel,
   type GmailSettings,
 } from "./gmail-statements.server.ts";
 
@@ -31,7 +32,7 @@ export type StatementRow = {
 
 export const cardName = { woori: "우리카드", hyundai: "현대카드" };
 
-export async function importCardStatements(
+async function importCardStatements(
   db: D1Database,
   env: GmailSettings & { CARD_STATEMENT_PASSWORD?: string },
   request?: typeof fetch,
@@ -40,11 +41,19 @@ export async function importCardStatements(
   const password = env.CARD_STATEMENT_PASSWORD;
   if (!password)
     throw new InputError("명세서 비밀번호가 서버에 설정되어 있지 않습니다.");
-  const messages = await readGmailStatements(env, request, importedIds);
+  const messages = readGmailLabel(env, "카드명세서", request, importedIds);
   let imported = 0;
   let revisions = 0;
   const issues: string[] = [];
-  for (const { id, files } of messages) {
+  for await (const { id, raw } of messages) {
+    let files;
+    try {
+      files = extractGmailAttachments(raw);
+    } catch {
+      issues.push("첨부 형식을 읽지 못한 카드 명세서가 있습니다.");
+      continue;
+    }
+    let complete = files.length > 0;
     if (!files.length)
       issues.push("지원되는 명세서 첨부를 찾지 못한 메일이 있습니다.");
     for (const { issuer, bytes } of files) {
@@ -52,6 +61,7 @@ export async function importCardStatements(
       try {
         statement = await extractCardStatement(issuer, bytes, password);
       } catch (error) {
+        complete = false;
         issues.push(
           `${cardName[issuer]} · ${error instanceof Error ? error.message : "명세서를 읽지 못했습니다."}`,
         );
@@ -125,6 +135,13 @@ export async function importCardStatements(
         if (changed.meta.changes) revisions++;
       }
     }
+    if (complete)
+      await db
+        .prepare(
+          "INSERT OR IGNORE INTO card_statement_imports(source_id) VALUES (?)",
+        )
+        .bind(id)
+        .run();
   }
   return { imported, revisions, issues: [...new Set(issues)] };
 }
@@ -132,19 +149,19 @@ export async function importCardStatements(
 export async function syncCardStatements(
   db: D1Database,
   env: GmailSettings & { CARD_STATEMENT_PASSWORD?: string },
+  request = fetch,
 ) {
   const { results } = await db
     .prepare(
       `
-    SELECT source_id FROM card_statements
-    UNION SELECT source_id FROM card_statement_revisions
+    SELECT source_id FROM card_statement_imports
   `,
     )
     .all<{ source_id: string }>();
   return importCardStatements(
     db,
     env,
-    undefined,
+    request,
     new Set(results.map(({ source_id }) => source_id)),
   );
 }
@@ -162,7 +179,9 @@ export async function cardStatementPage(db: D1Database) {
       FROM ledger_transactions t
       JOIN card_statements s ON t.amount_krw=s.amount
         AND t.occurred_on BETWEEN date(coalesce(s.withdrawal_on,s.due_on),'-7 days') AND date(coalesce(s.withdrawal_on,s.due_on),'+14 days')
-      WHERE t.kind='expense' AND NOT EXISTS (SELECT 1 FROM card_statements used WHERE used.transaction_id=t.id)
+      WHERE s.transaction_id IS NULL AND s.amount>0 AND t.kind='expense'
+        AND NOT EXISTS (SELECT 1 FROM card_statements used WHERE used.transaction_id=t.id)
+        AND NOT EXISTS (SELECT 1 FROM health_notices used WHERE used.transaction_id=t.id)
       ORDER BY t.occurred_on DESC`),
     db.prepare(`SELECT statement_id,fingerprint,due_on,withdrawal_on,amount,detail_total,detail_json
       FROM card_statement_revisions WHERE reviewed=0`),
@@ -220,7 +239,11 @@ export async function confirmCardStatement(db: D1Database, form: FormData) {
     .first<StatementRow>();
   if (!row) throw new InputError("명세서를 찾을 수 없습니다.");
   if (row.transaction_id) return;
-  if (row.revision_pending || row.amount !== row.detail_total)
+  if (
+    row.amount <= 0 ||
+    row.revision_pending ||
+    row.amount !== row.detail_total
+  )
     throw new InputError("청구액이나 정정 명세서를 먼저 확인해 주세요.");
   const existing = textValue(form, "existing_id", false, 100);
   if (existing) {
@@ -228,15 +251,16 @@ export async function confirmCardStatement(db: D1Database, form: FormData) {
       .prepare(
         `
       UPDATE card_statements SET transaction_id=?
-      WHERE id=? AND transaction_id IS NULL AND revision_pending=0 AND amount=detail_total
+      WHERE id=? AND transaction_id IS NULL AND revision_pending=0 AND amount>0 AND amount=detail_total
         AND EXISTS (SELECT 1 FROM ledger_transactions WHERE id=? AND kind='expense'
           AND amount_krw=card_statements.amount
           AND occurred_on BETWEEN date(coalesce(card_statements.withdrawal_on,card_statements.due_on),'-7 days')
             AND date(coalesce(card_statements.withdrawal_on,card_statements.due_on),'+14 days'))
         AND NOT EXISTS (SELECT 1 FROM card_statements occupied WHERE occupied.transaction_id=?)
+        AND NOT EXISTS (SELECT 1 FROM health_notices occupied WHERE occupied.transaction_id=?)
     `,
       )
-      .bind(existing, id, existing, existing)
+      .bind(existing, id, existing, existing, existing)
       .run();
     if (!result.meta.changes) {
       const current = await db
@@ -263,7 +287,7 @@ export async function confirmCardStatement(db: D1Database, form: FormData) {
         `
       INSERT INTO ledger_transactions (id, occurred_on, kind, amount_krw, account_id, category, note)
       SELECT ?, ?, 'expense', ?, ?, '카드대금', ?
-      FROM card_statements s WHERE s.id=? AND s.transaction_id IS NULL AND s.revision_pending=0 AND s.amount=s.detail_total
+      FROM card_statements s WHERE s.id=? AND s.transaction_id IS NULL AND s.revision_pending=0 AND s.amount>0 AND s.amount=s.detail_total
         AND EXISTS (SELECT 1 FROM accounts WHERE id=? AND archived_at IS NULL AND account_type IN ('checking','cma','cash','other'))
         AND NOT EXISTS (SELECT 1 FROM ledger_transactions t WHERE t.kind='expense'
           AND t.occurred_on=? AND t.amount_krw=? AND t.account_id=?)
@@ -284,9 +308,11 @@ export async function confirmCardStatement(db: D1Database, form: FormData) {
     db
       .prepare(
         `UPDATE card_statements SET transaction_id=?
-      WHERE id=? AND transaction_id IS NULL AND EXISTS (SELECT 1 FROM ledger_transactions WHERE id=?)`,
+      WHERE id=? AND transaction_id IS NULL AND revision_pending=0 AND amount>0 AND amount=detail_total
+        AND EXISTS (SELECT 1 FROM ledger_transactions WHERE id=? AND kind='expense')
+        AND NOT EXISTS (SELECT 1 FROM health_notices WHERE transaction_id=?)`,
       )
-      .bind(transactionId, id, transactionId),
+      .bind(transactionId, id, transactionId, transactionId),
   ]);
   if (!insert.meta.changes && !link.meta.changes) {
     const current = await db
