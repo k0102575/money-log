@@ -47,7 +47,7 @@ export default function Reports() {
   return (
     <main className="page">
       <PageHeader
-        title="MD 보고서"
+        title="보고서"
         description="계좌와 보유 상품을 한 문서로 정리하세요."
       />
       <ActionError error={result?.error} />
@@ -58,7 +58,7 @@ export default function Reports() {
               <FileDown className="size-6 text-primary" />
             </div>
             <h2 className="text-lg font-semibold tracking-tight">
-              현재 기록으로 보고서 만들기
+              보고서 만들기
             </h2>
             <p className="helper mt-3 max-w-sm">
               기준일까지 확인한 잔액과 상품 수량을 모아줍니다. 미입력 금액이
@@ -86,7 +86,8 @@ export default function Reports() {
               미리보기 생성 <ArrowUpRight />
             </Submit>
             <p className="helper text-xs">
-              미리보기 내용은 고정됩니다. 내용을 확인한 뒤 저장·다운로드하세요.
+              미리보기 내용은 고정됩니다. 내용을 확인한 뒤 저장하고
+              다운로드하세요.
             </p>
           </RecordForm>
         </CardContent>

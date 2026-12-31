@@ -1,3 +1,4 @@
+import { CashBalance } from "~/components/cash-balance";
 import { uncachedAction } from "~/lib/page-cache";
 import { cachedPage } from "~/lib/page-cache";
 import { PageHeader } from "~/components/page-header";
@@ -15,6 +16,7 @@ import { balanceWon } from "~/lib/balance";
 import { bindings } from "~/lib/env.server";
 import {
   archiveAccount,
+  checkBalance,
   confirmNoHoldings,
   detail,
   getAccount,
@@ -69,6 +71,9 @@ export async function action({ request, params }: Route.ActionArgs) {
     switch (String(f.get("intent"))) {
       case "account":
         await updateAccount(db, a, f);
+        break;
+      case "check":
+        await checkBalance(db, a, f);
         break;
       case "money":
         await saveMoney(db, a, f);
@@ -178,23 +183,6 @@ function MoneyForm({
           </Field>
         )}
       </div>
-      {!invested && (
-        <label className="flex items-start gap-2 text-sm">
-          <input
-            type="checkbox"
-            name="before_day_transactions"
-            defaultChecked={old?.before_day_transactions === 1}
-            className="mt-1"
-          />
-          <span>
-            확인일의 거래를 반영하기 전 잔액입니다.
-            <br />
-            <span className="helper">
-              선택하면 확인일 당일 거래도 잔액에 더하거나 뺍니다.
-            </span>
-          </span>
-        </label>
-      )}
       <Evidence
         defaults={
           old ??
@@ -288,13 +276,14 @@ function ProductForm({
   );
 }
 export default function AccountDetail() {
+  const details = useLoaderData<typeof loader>();
   const {
     account: a,
     observations,
     products,
     quantities,
     balance: calculatedBalance,
-  } = useLoaderData<typeof loader>();
+  } = details;
   const result = useActionData<typeof action>();
   const [params] = useSearchParams();
   const invested = isInvestment(a.account_type);
@@ -322,7 +311,7 @@ export default function AccountDetail() {
     today(),
   );
   return (
-    <main className="page">
+    <main className={invested ? "page" : "page max-w-3xl"}>
       <PageHeader
         title={a.alias}
         description={`${a.institution} · ${a.tracking_start_date}부터 기록`}
@@ -334,9 +323,11 @@ export default function AccountDetail() {
           </>
         }
         actions={
-          <Button asChild variant="outline">
-            <Link to="/reports">MD로 정리</Link>
-          </Button>
+          invested && (
+            <Button asChild variant="outline">
+              <Link to="/reports">MD로 정리</Link>
+            </Button>
+          )
         }
       />
       <ActionError error={result?.error} />
@@ -349,88 +340,40 @@ export default function AccountDetail() {
           {result.success}
         </div>
       )}
-      {params.has("created") && !observations.length && (
+      {params.has("recurring") && (
+        <Link className="block mb-4 text-primary underline" to="/recurring">
+          정기 납입 설정으로 돌아가기 →
+        </Link>
+      )}
+      {params.has("created") && invested && !observations.length && (
         <div className="callout mb-6">
-          계좌가 등록됐습니다. 알고 있는 금액
-          {invested ? "과 보유 상품을" : "을"} 아래에서 입력해 주세요.
+          계좌가 등록됐습니다. 알고 있는 금액과 보유 상품을 아래에서 입력해
+          주세요.
         </div>
       )}
-      <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {(invested
-          ? [
-              { label: "초기 총 납입", o: contribution },
-              { label: "초기 총 인출", o: withdrawal },
-              { label: "계좌 전체 평가액 (선택)", o: balance },
-            ]
-          : [{ label: "확인 잔액", o: balance }]
-        ).map(({ label, o }) => (
-          <Card className="shadow-none" key={label}>
-            <CardContent className="p-5">
-              <p className="text-xs text-muted-foreground">{label}</p>
-              <p className="mt-3 text-2xl font-semibold tracking-tight tabular-nums">
-                {won(o?.amount_krw)}
-              </p>
-              <p className="helper mt-1 text-xs">
-                {o ? `${o.as_of_date} · ${precisions[o.precision]}` : "미입력"}
-              </p>
-            </CardContent>
-          </Card>
-        ))}
-        {calculatedBalance && (
-          <Card className="shadow-none">
-            <CardContent className="p-5">
-              <p className="text-xs text-muted-foreground">계산 잔액</p>
-              <p className="mt-3 text-2xl font-semibold tabular-nums">
-                {balanceWon(calculatedBalance.calculated)}
-              </p>
-              <p className="helper mt-1 text-xs">
-                {calculatedBalance.baseDate
-                  ? `${calculatedBalance.baseDate} 확인 잔액에 ${calculatedBalance.includesBaseDay ? "당일부터" : "다음 날부터"} 거래 반영`
-                  : "확인 잔액을 한 번 입력하면 계산을 시작합니다."}
-              </p>
-              {calculatedBalance.partial && (
-                <p className="helper text-xs">
-                  11월 거래 기록 시작 전 구간은 미집계입니다.
+      {calculatedBalance && <CashBalance key={a.version} {...details} />}
+      {invested && (
+        <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {[
+            { label: "초기 총 납입", o: contribution },
+            { label: "초기 총 인출", o: withdrawal },
+            { label: "계좌 전체 평가액 (선택)", o: balance },
+          ].map(({ label, o }) => (
+            <Card className="shadow-none" key={label}>
+              <CardContent className="p-5">
+                <p className="text-xs text-muted-foreground">{label}</p>
+                <p className="mt-3 text-2xl font-semibold tracking-tight tabular-nums">
+                  {won(o?.amount_krw)}
                 </p>
-              )}
-            </CardContent>
-          </Card>
-        )}
-      </div>
-      {calculatedBalance && a.account_type === "cma" && (
-        <Card className="mb-6 shadow-none">
-          <CardHeader>
-            <CardTitle className="text-base">CMA 확인 잔액 대조</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <p className="helper">
-              월말에 증권사에서 확인한 잔액을 입력하세요. 새 확인값이 다음
-              날부터 계산 기준이 되며, 차이는 월별 수입·지출과 별도로
-              표시됩니다.
-            </p>
-            {calculatedBalance.adjustments.length === 0 && (
-              <p className="helper">두 번째 확인 잔액부터 차이를 표시합니다.</p>
-            )}
-            {calculatedBalance.adjustments.map((row) => (
-              <div className="rounded-lg border p-3 text-sm" key={row.date}>
-                <p className="font-medium">
-                  {row.date} · CMA 잔액 차이{" "}
-                  {BigInt(row.difference) > 0n ? "+" : ""}
-                  {balanceWon(row.difference)}
+                <p className="helper mt-1 text-xs">
+                  {o
+                    ? `${o.as_of_date} · ${precisions[o.precision]}`
+                    : "미입력"}
                 </p>
-                <p className="helper">
-                  {row.previousDate} 이후 계산 {balanceWon(row.expected)} · 확인{" "}
-                  {won(row.confirmed)}
-                </p>
-                {row.partial && (
-                  <p className="helper">
-                    11월 이전 미집계 구간이 포함된 비교입니다.
-                  </p>
-                )}
-              </div>
-            ))}
-          </CardContent>
-        </Card>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
       )}
       {invested && (
         <p className="helper mb-7">
@@ -438,38 +381,15 @@ export default function AccountDetail() {
           매입금액은 관리하지 않습니다.
         </p>
       )}
-      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+      <div
+        className={
+          invested
+            ? "grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"
+            : ""
+        }
+      >
         <section className="space-y-6">
-          <Card className="shadow-none">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-base">
-                <Landmark className="size-4" />
-                계좌 정보
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <details>
-                <summary className="cursor-pointer text-sm text-primary">
-                  기본 정보 수정
-                </summary>
-                <RecordForm
-                  key={`account-${a.version}`}
-                  className="mt-5 space-y-5"
-                >
-                  <Hidden account={a} intent="account" />
-                  <AccountFields account={a} />
-                  <p className="helper">
-                    금액·상품을 등록한 뒤에는 유형과 시작일을 고정합니다.
-                  </p>
-                  <Submit>정보 저장</Submit>
-                </RecordForm>
-              </details>
-              {a.note && (
-                <p className="helper mt-4 whitespace-pre-wrap">{a.note}</p>
-              )}
-            </CardContent>
-          </Card>
-          {!a.archived_at && (
+          {!a.archived_at && (invested || oldMoney) && (
             <Card className="shadow-none">
               <CardHeader>
                 <CardTitle className="text-base">
@@ -514,14 +434,15 @@ export default function AccountDetail() {
               </CardContent>
             </Card>
           )}
-          <Card className="shadow-none">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-base">
-                <History className="size-4" />
-                금액 확인 이력
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
+          <details
+            className="rounded-xl border bg-card p-5"
+            open={invested || !!oldMoney}
+          >
+            <summary className="cursor-pointer text-sm font-medium">
+              <History className="mr-2 inline size-4" />
+              {invested ? "금액 확인 이력" : "잔액 확인 이력"}
+            </summary>
+            <div className="mt-5">
               {!observations.length ? (
                 <p className="helper">아직 확인 기록이 없습니다.</p>
               ) : (
@@ -535,6 +456,14 @@ export default function AccountDetail() {
                         <span>{metricLabels[o.metric]}</span>
                         <span className="text-muted-foreground">
                           {o.as_of_date}
+                          {o.included_day_net != null &&
+                            " · " +
+                              new Intl.DateTimeFormat("ko-KR", {
+                                timeZone: "Asia/Seoul",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                                hour12: false,
+                              }).format(new Date(o.recorded_at))}
                         </span>
                       </div>
                       <p className="mt-1 font-medium tabular-nums">
@@ -543,12 +472,21 @@ export default function AccountDetail() {
                       <p className="helper text-xs">
                         {sources[o.source]} · {precisions[o.precision]}
                         {o.rounding_unit && ` (${o.rounding_unit})`}
-                        {o.superseded_by ? " · 정정 전 기록" : ""}
+                        {o.superseded_by ? " · 이전 기록" : ""}
                       </p>
-                      {o.correction_reason && (
+                      {o.source_note && (
+                        <p className="helper text-xs">{o.source_note}</p>
+                      )}
+                      {o.correction_reason?.startsWith("CMA 이자 ") && (
                         <p className="helper text-xs">
-                          정정: {o.correction_reason}
+                          {details.interestAmounts[o.id]
+                            ? "현재 연결된 수입 " +
+                              won(details.interestAmounts[o.id])
+                            : "연결된 수입을 찾을 수 없어요. 기존 거래를 확인해 주세요."}
                         </p>
+                      )}
+                      {o.correction_reason && (
+                        <p className="helper text-xs">{o.correction_reason}</p>
                       )}
                       {!o.superseded_by &&
                         !a.archived_at &&
@@ -564,18 +502,64 @@ export default function AccountDetail() {
                   ))}
                 </div>
               )}
-            </CardContent>
-          </Card>
-          <RecordForm key={`archive-${a.version}`}>
-            <Hidden account={a} intent="archive" />
-            <Submit variant="ghost" className="text-muted-foreground">
-              <Archive />
-              {a.archived_at ? "계좌 보관 해제" : "계좌 보관"}
-            </Submit>
-            <p className="helper mt-1 text-xs">
-              보관해도 기록과 금액은 유지됩니다.
-            </p>
-          </RecordForm>
+              {calculatedBalance?.adjustments.map((row) => (
+                <p key={row.date} className="helper mt-3">
+                  {row.date} · 계산 {balanceWon(row.expected)} · 확인{" "}
+                  {won(row.confirmed)} · 차이 {balanceWon(row.difference)}
+                  {row.partial && " (일부 미집계)"}
+                </p>
+              ))}
+            </div>
+          </details>
+          <details open={invested} className="space-y-4">
+            <summary className="cursor-pointer text-sm text-muted-foreground">
+              계좌 관리
+            </summary>
+            <Card className="shadow-none">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Landmark className="size-4" />
+                  계좌 정보
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <details open={!invested}>
+                  <summary className="cursor-pointer text-sm text-primary">
+                    기본 정보 수정
+                  </summary>
+                  <RecordForm
+                    key={`account-${a.version}`}
+                    className="mt-5 space-y-5"
+                  >
+                    <Hidden account={a} intent="account" />
+                    <AccountFields account={a} />
+                    <p className="helper">
+                      금액·상품을 등록한 뒤에는 유형과 시작일을 고정합니다.
+                    </p>
+                    <Submit>정보 저장</Submit>
+                  </RecordForm>
+                </details>
+                {a.note && (
+                  <p className="helper mt-4 whitespace-pre-wrap">{a.note}</p>
+                )}
+              </CardContent>
+            </Card>
+            {!invested && (
+              <Button asChild variant="outline" size="sm">
+                <Link to="/reports">MD로 정리</Link>
+              </Button>
+            )}
+            <RecordForm key={`archive-${a.version}`}>
+              <Hidden account={a} intent="archive" />
+              <Submit variant="ghost" className="text-muted-foreground">
+                <Archive />
+                {a.archived_at ? "계좌 보관 해제" : "계좌 보관"}
+              </Submit>
+              <p className="helper mt-1 text-xs">
+                보관해도 기록과 금액은 유지됩니다.
+              </p>
+            </RecordForm>
+          </details>
         </section>
         {invested && (
           <section className="space-y-6">
@@ -703,7 +687,7 @@ export default function AccountDetail() {
                       </p>
                       <p className="helper text-xs">
                         {q.as_of_date}
-                        {q.superseded_by ? " · 정정 전 기록" : ""}
+                        {q.superseded_by ? " · 이전 기록" : ""}
                       </p>
                       {q.correction_reason && (
                         <p className="helper">{q.correction_reason}</p>

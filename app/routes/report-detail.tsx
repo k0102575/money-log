@@ -74,7 +74,7 @@ export default function ReportDetail() {
             <Button asChild>
               <a href={`/reports/${r.id}/download`} download>
                 <Download />
-                MD 다운로드
+                다운로드 (.md)
               </a>
             </Button>
           ) : (
@@ -82,7 +82,9 @@ export default function ReportDetail() {
               <Csrf />
               <Button type="submit" disabled={fetcher.state !== "idle"}>
                 <Download />
-                {fetcher.state !== "idle" ? "저장 중…" : "저장·MD 다운로드"}
+                {fetcher.state !== "idle"
+                  ? "저장 중…"
+                  : "저장 및 다운로드 (.md)"}
               </Button>
             </fetcher.Form>
           )
@@ -91,7 +93,7 @@ export default function ReportDetail() {
       <ActionError error={result?.error} />
       <p className="callout mb-6">
         {r.status === "draft"
-          ? "현재 미리보기는 생성 당시 내용으로 고정되어 있습니다. 저장 후 MD를 다운로드할 수 있습니다."
+          ? "현재 미리보기는 생성 당시 내용으로 고정되어 있습니다. 저장 후 파일을 다운로드할 수 있습니다."
           : "저장 이후 계좌를 수정해도 이 보고서의 내용은 유지됩니다."}{" "}
         최신 기록을 반영하려면 새 보고서를 생성하세요.
       </p>

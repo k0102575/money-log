@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { Link, useNavigation } from "react-router";
+import { useEffect, useRef, useState } from "react";
+import { useBlocker, Link, useNavigation } from "react-router";
 import { ArrowRight, Landmark } from "lucide-react";
 import {
   ActionError,
@@ -20,6 +20,8 @@ import {
   SheetTitle,
 } from "~/components/ui/sheet";
 import { today, won } from "~/lib/domain";
+import { balanceWon } from "~/lib/balance";
+import { previewBalance } from "~/lib/transaction-balance";
 import {
   displayTransferCategory,
   ledgerKinds,
@@ -53,6 +55,21 @@ export function TransactionEditor({
     navigation.state !== "idle" && navigation.formMethod === "POST";
   const dirty = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
+  const blocker = useBlocker(
+    ({ historyAction }) =>
+      open && dirty.current && !submitting && historyAction === "POP",
+  );
+  useEffect(() => {
+    if (blocker.state !== "blocked") return;
+    if (
+      window.confirm(
+        "작성 중인 거래를 닫을까요? 입력한 내용은 저장되지 않습니다.",
+      )
+    ) {
+      dirty.current = false;
+      blocker.proceed();
+    } else blocker.reset();
+  }, [blocker]);
   function dismiss() {
     if (submitting) return;
     if (
@@ -169,16 +186,55 @@ function TransactionForm({
           row.category === "general" &&
           row.account_id === source &&
           row.destination_id === destination &&
-          row.occurred_on === date &&
-          row.amount_krw === amount,
+          row.occurred_on === date,
       )
     : [];
+  const amountRef = useRef<HTMLInputElement>(null);
+  const [funding, setFunding] = useState("");
+  const linked = candidates.some(
+    (row) => row.id === funding && !row.linked_id && !row.funding_transfer_id,
+  );
+  const valid = Number.isSafeInteger(amount) && amount > 0;
+  const preview = previewBalance(data.balanceDays, {
+    kind,
+    date,
+    source,
+    destination,
+    amount: valid ? amount : 0,
+    linked,
+    editing,
+  });
+  const ready = !!source && !!date;
+  const limit = preview.max;
+
+  const warning =
+    !ready || (candidates.length > 0 && !linked && funding !== "new")
+      ? ""
+      : preview.unknown
+        ? "거래일 기준 잔액이 없어요. 계좌에서 초기 잔액을 입력해 주세요."
+        : limit === 0n
+          ? "출금할 잔액이 없어요."
+          : preview.exceeds
+            ? `최대 ${balanceWon(String(limit))}까지 입력할 수 있어요.`
+            : preview.blockedAccount
+              ? `${accountName(preview.blockedAccount)} 잔액이 부족해요. 기존 거래를 확인해 주세요.`
+              : "";
+  function accountName(id: string) {
+    return accounts.find((a) => a.id === id)?.alias ?? "계좌";
+  }
+  function fillMaximum() {
+    if (!amountRef.current || limit === null || limit <= 0n) return;
+    amountRef.current.value = String(limit);
+    amountRef.current.dispatchEvent(new Event("input", { bubbles: true }));
+  }
   function selectSource(value: string) {
     setSource(value);
+    setFunding("");
     setCategory(undefined);
   }
   function selectDestination(value: string) {
     setDestination(value);
+    setFunding("");
     setCategory(undefined);
   }
   const options = Object.fromEntries(
@@ -212,7 +268,10 @@ function TransactionForm({
                   : { ...ledgerKinds, transfer_then_expense: "이체 후 지출" }
               }
               value={kind}
-              onChange={(event) => setKind(event.target.value as typeof kind)}
+              onChange={(event) => {
+                setFunding("");
+                setKind(event.target.value as typeof kind);
+              }}
             />
           </Field>
           <Field label="거래일">
@@ -223,20 +282,10 @@ function TransactionForm({
               min={ledgerStart}
               max={today()}
               value={date}
-              onChange={(event) => setDate(event.target.value)}
-            />
-          </Field>
-        </div>
-        <div className="transaction-amount-field">
-          <Field label={combined ? "지출액 (원)" : "금액 (원)"}>
-            <MoneyInput
-              name="amount"
-              placeholder="0"
-              required
-              defaultValue={values?.amount_krw}
-              onInput={(event) =>
-                setAmount(Number(event.currentTarget.value.replaceAll(",", "")))
-              }
+              onChange={(event) => {
+                setFunding("");
+                setDate(event.target.value);
+              }}
             />
           </Field>
         </div>
@@ -263,44 +312,25 @@ function TransactionForm({
             />
           </Field>
         )}
-        {kind === "transfer" ? (
-          <>
-            <Field label="입금 계좌">
-              <Select
-                name="destination_id"
-                required
-                value={destination}
-                onChange={(event) => selectDestination(event.target.value)}
-                options={{ "": "계좌 선택", ...options }}
-              />
-            </Field>
-            <Field label="이체 목적">
-              <Select
-                name="transfer_category"
-                options={
-                  suggested === "general"
-                    ? { general: transferCategories.general }
-                    : {
-                        general: transferCategories.general,
-                        [suggested]: transferCategories[suggested],
-                      }
-                }
-                value={category ?? suggested}
-                onChange={(event) =>
-                  setCategory(
-                    event.target.value as keyof typeof transferCategories,
-                  )
-                }
-              />
-            </Field>
-          </>
-        ) : (
-          <Field label="분류 (선택)">
-            <Input
-              name="category"
-              maxLength={40}
-              placeholder="예: 급여, 식비, 온누리 충전"
-              defaultValue={values?.kind !== "transfer" ? values?.category : ""}
+        {kind === "transfer" && (
+          <Field
+            label="입금 계좌"
+            hint={
+              destination &&
+              source !== destination &&
+              valid &&
+              !warning &&
+              preview.incoming !== null
+                ? `입금 후 잔액 ${balanceWon(String(preview.incoming))}`
+                : undefined
+            }
+          >
+            <Select
+              name="destination_id"
+              required
+              value={destination}
+              onChange={(event) => selectDestination(event.target.value)}
+              options={{ "": "계좌 선택", ...options }}
             />
           </Field>
         )}
@@ -312,6 +342,13 @@ function TransactionForm({
             <Select
               key={candidates.map((row) => row.id).join(",")}
               name="funding_choice"
+              value={linked || funding === "new" ? funding : ""}
+              onChange={(e) => {
+                const choice = e.target.value;
+                setFunding(choice);
+                const row = candidates.find((r) => r.id === choice);
+                if (row) setAmount(row.amount_krw);
+              }}
               required
               options={{
                 "": "기존 이체 또는 새 이체를 선택하세요",
@@ -325,7 +362,109 @@ function TransactionForm({
                 ),
                 new: "별도로 보낸 새 이체 기록",
               }}
-              defaultValue=""
+            />
+          </Field>
+        )}
+        <div className="transaction-amount-field relative space-y-2">
+          <Field label={combined ? "지출액 (원)" : "금액 (원)"}>
+            <MoneyInput
+              ref={amountRef}
+              name="amount"
+              placeholder={source ? "0" : "계좌 선택 후 입력"}
+              required
+              disabled={!source}
+              aria-invalid={!!warning}
+              aria-describedby="transaction-balance"
+              className={limit !== null && limit > 0n ? "pr-20" : undefined}
+              key={linked ? funding : "manual"}
+              readOnly={linked}
+              defaultValue={amount || undefined}
+              onInput={(event) =>
+                setAmount(Number(event.currentTarget.value.replaceAll(",", "")))
+              }
+            />
+            {!linked && ready && limit !== null && limit > 0n && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="absolute right-5 top-[2.8rem] text-primary"
+                onClick={fillMaximum}
+              >
+                전액
+              </Button>
+            )}
+          </Field>
+          <div
+            id="transaction-balance"
+            role="status"
+            className="text-sm tabular-nums empty:hidden"
+          >
+            {warning && (
+              <p className="font-medium text-destructive">{warning}</p>
+            )}
+            {ready && !warning && limit !== null && (
+              <div className="flex flex-wrap justify-between gap-x-3 gap-y-1">
+                <span>
+                  입력 가능 <strong>{balanceWon(String(limit))}</strong>
+                </span>
+                {valid && preview.remaining !== null && (
+                  <span>
+                    거래 후{" "}
+                    <strong className="text-primary">
+                      {balanceWon(String(preview.remaining))}
+                    </strong>
+                  </span>
+                )}
+              </div>
+            )}
+            {ready && limit !== null && preview.limitingDate !== date && (
+              <p className="helper">{preview.limitingDate} 마감 잔액 기준</p>
+            )}
+            {ready && preview.excluded && (
+              <p className="helper">
+                이 날짜의 거래는 확인 잔액에 이미 포함돼요.
+              </p>
+            )}
+            {ready && preview.debit && limit === null && !warning && (
+              <p className="helper">
+                투자 계좌는 출금 가능 잔액을 계산할 수 없어요.
+              </p>
+            )}
+            {ready && linked && (
+              <p className="helper">
+                기존 이체를 연결해 {accountName(destination)}에서만 지출해요.
+              </p>
+            )}
+          </div>
+        </div>
+        {kind === "transfer" ? (
+          <Field label="이체 목적">
+            <Select
+              name="transfer_category"
+              options={
+                suggested === "general"
+                  ? { general: transferCategories.general }
+                  : {
+                      general: transferCategories.general,
+                      [suggested]: transferCategories[suggested],
+                    }
+              }
+              value={category ?? suggested}
+              onChange={(event) =>
+                setCategory(
+                  event.target.value as keyof typeof transferCategories,
+                )
+              }
+            />
+          </Field>
+        ) : (
+          <Field label="분류 (선택)">
+            <Input
+              name="category"
+              maxLength={40}
+              placeholder="예: 급여, 식비, 온누리 충전"
+              defaultValue={values?.kind !== "transfer" ? values?.category : ""}
             />
           </Field>
         )}
@@ -348,7 +487,17 @@ function TransactionForm({
         <Button type="button" variant="outline" onClick={close}>
           취소
         </Button>
-        <Submit className="finance-primary">
+        <Submit
+          className="finance-primary"
+          disabled={
+            !ready ||
+            !valid ||
+            (candidates.length > 0 && !linked && funding !== "new") ||
+            !!warning ||
+            ((kind === "transfer" || combined) &&
+              (!destination || source === destination))
+          }
+        >
           {editing ? "수정 저장" : "거래 저장"}
         </Submit>
       </div>

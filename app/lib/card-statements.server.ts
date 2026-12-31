@@ -1,3 +1,5 @@
+import { balanceQuery, splitBalances } from "./recurring-savings.server.ts";
+import { checkLedgerChange, unchangedBalance } from "./ledger.server.ts";
 import {
   cardWithdrawalDate,
   extractCardStatement,
@@ -167,15 +169,16 @@ export async function syncCardStatements(
 }
 
 export async function cardStatementPage(db: D1Database) {
-  const [statements, accounts, candidates, revisions] = await db.batch([
-    db.prepare(`SELECT s.id,s.issuer,s.due_on,s.withdrawal_on,s.amount,s.detail_total,s.detail_json,s.transaction_id,s.revision_pending,
+  const [statements, accounts, candidates, revisions, history] = await db.batch(
+    [
+      db.prepare(`SELECT s.id,s.issuer,s.due_on,s.withdrawal_on,s.amount,s.detail_total,s.detail_json,s.transaction_id,s.revision_pending,
       t.occurred_on AS confirmed_on, t.amount_krw AS confirmed_amount
       FROM card_statements s LEFT JOIN ledger_transactions t ON t.id=s.transaction_id
       ORDER BY s.due_on DESC, s.issuer`),
-    db.prepare(`SELECT id, alias, account_type, archived_at FROM accounts
+      db.prepare(`SELECT id, alias, account_type, archived_at FROM accounts
       WHERE account_type IN ('checking','cma','cash','other')
       ORDER BY (account_type='cma') DESC, alias`),
-    db.prepare(`SELECT t.id, t.occurred_on, t.amount_krw, t.account_id, t.category, t.note, s.id AS statement_id
+      db.prepare(`SELECT t.id, t.occurred_on, t.amount_krw, t.account_id, t.category, t.note, s.id AS statement_id
       FROM ledger_transactions t
       JOIN card_statements s ON t.amount_krw=s.amount
         AND t.occurred_on BETWEEN date(coalesce(s.withdrawal_on,s.due_on),'-7 days') AND date(coalesce(s.withdrawal_on,s.due_on),'+14 days')
@@ -183,10 +186,13 @@ export async function cardStatementPage(db: D1Database) {
         AND NOT EXISTS (SELECT 1 FROM card_statements used WHERE used.transaction_id=t.id)
         AND NOT EXISTS (SELECT 1 FROM health_notices used WHERE used.transaction_id=t.id)
       ORDER BY t.occurred_on DESC`),
-    db.prepare(`SELECT statement_id,fingerprint,due_on,withdrawal_on,amount,detail_total,detail_json
+      db.prepare(`SELECT statement_id,fingerprint,due_on,withdrawal_on,amount,detail_total,detail_json
       FROM card_statement_revisions WHERE reviewed=0`),
-  ]);
+      balanceQuery(db),
+    ],
+  );
   return {
+    ...splitBalances(history.results),
     statements: (
       statements.results as (StatementRow & {
         confirmed_on: string | null;
@@ -281,6 +287,11 @@ export async function confirmCardStatement(db: D1Database, form: FormData) {
   if (!amount || !accountId)
     throw new InputError("실제 출금액과 계좌를 확인해 주세요.");
   const transactionId = `card:${id}`;
+  const guard = await checkLedgerChange(
+    db,
+    [],
+    [{ account: accountId, date, amount }],
+  );
   const [insert, link] = await db.batch([
     db
       .prepare(
@@ -288,7 +299,7 @@ export async function confirmCardStatement(db: D1Database, form: FormData) {
       INSERT INTO ledger_transactions (id, occurred_on, kind, amount_krw, account_id, category, note)
       SELECT ?, ?, 'expense', ?, ?, '카드대금', ?
       FROM card_statements s WHERE s.id=? AND s.transaction_id IS NULL AND s.revision_pending=0 AND s.amount>0 AND s.amount=s.detail_total
-        AND EXISTS (SELECT 1 FROM accounts WHERE id=? AND archived_at IS NULL AND account_type IN ('checking','cma','cash','other'))
+        AND ${unchangedBalance} AND EXISTS (SELECT 1 FROM accounts WHERE id=? AND archived_at IS NULL AND account_type IN ('checking','cma','cash','other'))
         AND NOT EXISTS (SELECT 1 FROM ledger_transactions t WHERE t.kind='expense'
           AND t.occurred_on=? AND t.amount_krw=? AND t.account_id=?)
     `,
@@ -300,6 +311,8 @@ export async function confirmCardStatement(db: D1Database, form: FormData) {
         accountId,
         cardName[row.issuer],
         id,
+        guard.revision,
+        guard.accountVersions,
         accountId,
         date,
         amount,

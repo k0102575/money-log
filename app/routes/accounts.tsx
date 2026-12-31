@@ -65,7 +65,7 @@ export default function Accounts() {
             <Button variant="outline" asChild>
               <Link to="/reports">
                 <FileDown />
-                MD 보고서
+                보고서
               </Link>
             </Button>
             <Button asChild>
@@ -77,7 +77,12 @@ export default function Accounts() {
           </>
         }
       />
-      <div className="mb-9 grid gap-3 sm:grid-cols-3">
+      <p className="mb-4 text-sm text-muted-foreground sm:hidden">
+        등록 계좌 {active.length}개 · 투자·연금{" "}
+        {active.filter((a) => isInvestment(a.account_type)).length}개 ·{" "}
+        {s.asOf.replaceAll("-", ".")} 기준
+      </p>
+      <div className="mb-9 hidden gap-3 sm:grid sm:grid-cols-3">
         {[
           {
             label: "등록 계좌",
@@ -216,7 +221,7 @@ export default function Accounts() {
                       </p>
                       <div className="mt-6 border-t pt-4">
                         <p className="mb-1 text-[11px] text-muted-foreground">
-                          {invested ? "초기 누적 납입" : "잔액"}
+                          {invested ? "기록 시작 시 누적 납입" : "계산 잔액"}
                         </p>
                         <p className="text-xl font-semibold tracking-tight tabular-nums">
                           {invested
@@ -229,7 +234,7 @@ export default function Accounts() {
                           {balance
                             ? invested
                               ? `${balance.as_of_date} 확인`
-                              : `${balance.as_of_date} 확인값 기준${s.calculatedBalances[a.id]?.partial ? " · 일부 기간 미집계" : ""}`
+                              : `${balance.as_of_date} 확인 후 거래 반영${s.calculatedBalances[a.id]?.partial ? " · 일부 기간 미집계" : ""}`
                             : "아직 금액을 입력하지 않았어요"}
                         </p>
                         {invested && (

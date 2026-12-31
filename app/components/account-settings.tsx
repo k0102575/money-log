@@ -1,4 +1,4 @@
-import { Form, useRouteLoaderData } from "react-router";
+import { Link, Form, useRouteLoaderData } from "react-router";
 import { LogOut, Settings } from "lucide-react";
 import { Button } from "~/components/ui/button";
 import {
@@ -31,7 +31,7 @@ export function AccountSettings() {
         <SheetHeader>
           <SheetTitle>설정</SheetTitle>
           <SheetDescription>
-            화면 테마와 로그인 상태를 관리하세요.
+            화면 테마와 알림, 로그인 상태를 관리하세요.
           </SheetDescription>
         </SheetHeader>
         <div className="space-y-6 px-4 pb-6">
@@ -40,6 +40,12 @@ export function AccountSettings() {
             <span className="text-sm font-medium">화면 테마</span>
             <ThemeToggle />
           </div>
+          <Button asChild variant="outline" className="w-full">
+            <Link to="/notifications">알림 규칙 보기</Link>
+          </Button>
+          <Button asChild variant="outline" className="w-full">
+            <Link to="/ledger/withdrawals#push">이 기기 알림 설정</Link>
+          </Button>
           <Form method="post" action="/logout">
             <input type="hidden" name="csrf" value={data?.csrf ?? ""} />
             <Button type="submit" variant="outline" className="w-full">

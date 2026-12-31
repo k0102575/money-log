@@ -26,6 +26,9 @@ test("반복 납입은 적용 월과 만기를 지키고 실제 저축 이체를
     VALUES ('hana','하나','하나','checking','2026-11-01','',''),
            ('youth','도약','하나','savings','2026-11-01','',''),
            ('housing','청약','하나','housing','2026-11-01','','')
+;
+ INSERT INTO account_observations(id,account_id,metric,amount_krw,as_of_date,source,precision,recorded_at)
+ SELECT id,id,'cash_balance',5000000,'2026-11-01','app','exact','2026-11-01' FROM accounts WHERE account_type in ('checking','cma');
   `);
   const initial = {
     account_id: "hana",
@@ -220,6 +223,9 @@ test("CMA 충당과 정기 납입을 함께 한 번만 저장한다", async (t) 
     VALUES ('cma','CMA','','cma','2026-11-01','',''),
            ('hana','하나','','checking','2026-11-01','',''),
            ('saving','적금','','savings','2026-11-01','','')
+;
+ INSERT INTO account_observations(id,account_id,metric,amount_krw,as_of_date,source,precision,recorded_at)
+ SELECT id,id,'cash_balance',5000000,'2026-11-01','app','exact','2026-11-01' FROM accounts WHERE account_type in ('checking','cma');
   `);
   await saveSavingsRule(
     db,
@@ -260,6 +266,11 @@ test("CMA 충당과 정기 납입을 함께 한 번만 저장한다", async (t) 
   assert.equal(count(), 1);
   sql.exec("DELETE FROM ledger_transactions WHERE id='manual-funding'");
 
+  await assert.rejects(
+    confirm({ ...values, funding_amount: "5,000,001" }),
+    /부족/,
+  );
+  assert.equal(count(), 0);
   await Promise.all([confirm(values), confirm(values)]);
   assert.deepEqual(
     sql
@@ -300,6 +311,9 @@ test("이달에 출금된 전월 납입은 이달 납입을 막지 않고 보관
     VALUES ('hana','하나','','checking','2026-11-01','',''),('saving','적금','','savings','2026-11-01','','');
     INSERT INTO ledger_transactions(id,occurred_on,kind,amount_krw,account_id,destination_id,category)
     VALUES ('late','2026-12-01','transfer',700000,'hana','saving','saving')
+;
+ INSERT INTO account_observations(id,account_id,metric,amount_krw,as_of_date,source,precision,recorded_at)
+ SELECT id,id,'cash_balance',5000000,'2026-11-01','app','exact','2026-11-01' FROM accounts WHERE account_type in ('checking','cma');
   `);
   await saveSavingsRule(
     db,

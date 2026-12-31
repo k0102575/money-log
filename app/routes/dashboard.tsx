@@ -72,7 +72,9 @@ export async function loader({ request }: Route.LoaderArgs) {
     .find((row) => row.id === editId)
     ?.occurred_on.slice(0, 7);
   const editorMonth = editMonth ?? (query.has("add") ? summary.month : null);
-  const editor = editorMonth ? await ledgerFormData(DB, editorMonth) : null;
+  const editor = editorMonth
+    ? await ledgerFormData(DB, editorMonth, data)
+    : null;
   const months = new Set([
     summary.month,
     ...rules.map((rule) => rule.effective_month),
@@ -183,6 +185,10 @@ export default function Dashboard() {
     }
   }, [navigate, result]);
 
+  const cmas = data.balances.filter((row) => row.type === "cma");
+  const hasSavings = data.monthly.some((row) =>
+    fundSeries.some((series) => Number(row[series.key]) > 0),
+  );
   const hasBalance = data.balances.some((row) => row.calculated !== null);
   const hasInvestment = data.investments.some((row) => row.amount !== null);
   const missing = data.missingBalances + data.missingInvestments;
@@ -290,9 +296,13 @@ export default function Dashboard() {
               <div>
                 <dt>투자 순납입 원금</dt>
                 <dd>
-                  <MoneyAmount
-                    value={hasInvestment ? data.totalInvested : null}
-                  />
+                  {data.investments.length ? (
+                    <MoneyAmount
+                      value={hasInvestment ? data.totalInvested : null}
+                    />
+                  ) : (
+                    "미등록"
+                  )}
                 </dd>
               </div>
             </dl>
@@ -460,18 +470,22 @@ export default function Dashboard() {
           <div className="finance-section-head">
             <div>
               <h2>매달 쌓는 돈</h2>
-              <p>최근 {data.monthly.length || 6}개월 납입 기록</p>
+              {hasSavings && (
+                <p>최근 {data.monthly.length || 6}개월 납입 기록</p>
+              )}
             </div>
           </div>
-          <ul className="finance-chart-legend">
-            {fundSeries.map((series) => (
-              <li key={series.key}>
-                <i data-series={series.key} aria-hidden="true" />
-                {series.label}
-              </li>
-            ))}
-          </ul>
-          {data.monthly.length > 0 ? (
+          {hasSavings && (
+            <ul className="finance-chart-legend">
+              {fundSeries.map((series) => (
+                <li key={series.key}>
+                  <i data-series={series.key} aria-hidden="true" />
+                  {series.label}
+                </li>
+              ))}
+            </ul>
+          )}
+          {hasSavings ? (
             <>
               <div className="finance-trend" aria-hidden="true">
                 {data.monthly.map((row) => (
@@ -515,7 +529,12 @@ export default function Dashboard() {
               </details>
             </>
           ) : (
-            <p className="finance-empty">표시할 납입 기록이 없어요.</p>
+            <p className="finance-empty">
+              아직 납입 기록이 없어요.{" "}
+              <Link to="/recurring" className="underline">
+                정기 납입 보기
+              </Link>
+            </p>
           )}
         </section>
 
@@ -571,20 +590,22 @@ export default function Dashboard() {
               미확정 납입 확인 · {data.pending.length}건
             </FinanceSectionLink>
           </li>
-          <li>
-            <FinanceSectionLink to="/accounts">
-              CMA 실제 잔액 대조
-            </FinanceSectionLink>
-          </li>
+          {cmas.length > 0 && (
+            <li>
+              <FinanceSectionLink
+                to={cmas.length === 1 ? `/accounts/${cmas[0].id}` : "/accounts"}
+              >
+                CMA 잔액 확인
+              </FinanceSectionLink>
+            </li>
+          )}
           <li>
             <FinanceSectionLink to={ledger}>
               수입·지출·이체 누락 확인
             </FinanceSectionLink>
           </li>
           <li>
-            <FinanceSectionLink to="/reports">
-              월말 기준 보고서 저장
-            </FinanceSectionLink>
+            <FinanceSectionLink to="/reports">보고서 만들기</FinanceSectionLink>
           </li>
         </ul>
       </details>

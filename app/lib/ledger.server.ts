@@ -16,6 +16,70 @@ import {
 } from "./ledger.ts";
 import type { Transaction } from "./ledger.ts";
 
+import { snapshot } from "./db.server.ts";
+import { buildBalanceDays, previewBalance } from "./transaction-balance.ts";
+import { balanceWon } from "./balance.ts";
+
+export async function checkLedgerChange(
+  db: D1Database,
+  removals: string[],
+  debits: { account: string; date: string; amount: number }[] = [],
+  funding?: { account: string; date: string; amount: number },
+) {
+  const state = await snapshot(db, today(), "all", false);
+  const rows = state.transactions ?? [];
+  const checks = state.observations.filter(
+    (o) => o.metric === "cash_balance" && !o.superseded_by,
+  );
+  const days = buildBalanceDays(state.accounts, checks, rows, state.asOf);
+  if (removals.length) {
+    const next = buildBalanceDays(
+      state.accounts,
+      checks,
+      rows.filter((r) => !removals.includes(r.id)),
+      state.asOf,
+    );
+    for (const account of state.accounts) {
+      const history = days[account.id] ?? [];
+      const remaining = next[account.id] ?? [];
+      let balance: bigint | null = null;
+      let index = 0;
+      for (const day of history) {
+        if (remaining[index]?.date === day.date)
+          balance = BigInt(remaining[index++].balance);
+        if (balance !== null && balance < 0n && balance < BigInt(day.balance))
+          throw new InputError(
+            `삭제하면 ${account.alias} 잔액이 ${day.date}에 ${balanceWon(String(-balance))} 부족해요. 입금과 지출을 먼저 확인해 주세요.`,
+          );
+      }
+    }
+  }
+  for (const debit of debits) {
+    const preview = previewBalance(days, {
+      kind: "expense",
+      date: debit.date,
+      source: debit.account,
+      destination: "",
+      amount: debit.amount,
+      linked: false,
+      funding: funding?.account === debit.account ? funding : undefined,
+    });
+    const name =
+      state.accounts.find((a) => a.id === debit.account)?.alias ?? "출금 계좌";
+    if (preview.unknown)
+      throw new InputError(`${name}의 거래일 기준 잔액을 먼저 입력해 주세요.`);
+    if (preview.exceeds && preview.max !== null)
+      throw new InputError(
+        `${name} 잔액이 ${preview.limitingDate}에 ${balanceWon(String(BigInt(debit.amount) - preview.max))} 부족해요. 최대 ${balanceWon(String(preview.max))}까지 가능해요. 누락된 입금이나 이체를 확인해 주세요.`,
+      );
+  }
+  if (state.ledgerRevision == null)
+    throw new InputError("계좌를 먼저 등록해 주세요.");
+  return {
+    revision: state.ledgerRevision,
+    accountVersions: state.accounts.reduce((sum, a) => sum + a.version, 0),
+  };
+}
 export function ledgerMonth(value: string | null) {
   const latest = today().slice(0, 7);
   return value &&
@@ -26,7 +90,7 @@ export function ledgerMonth(value: string | null) {
     : latest;
 }
 
-function transactionDate(form: FormData) {
+export function transactionDate(form: FormData) {
   try {
     return dateValue(textValue(form, "occurred_on"), ledgerStart);
   } catch {
@@ -36,7 +100,22 @@ function transactionDate(form: FormData) {
   }
 }
 
-export async function saveTransferThenExpense(db: D1Database, form: FormData) {
+export interface BalanceGuard {
+  revision: number;
+  accountVersions: number;
+}
+
+// Check the snapshot inside the write itself so two devices cannot spend the same balance.
+export const unchangedBalance = `(SELECT revision FROM ledger_revision WHERE id=1)=?
+  AND (SELECT COALESCE(SUM(version),0) FROM accounts)=?`;
+const balanceConflict =
+  "잔액이 변경되었습니다. 입력 가능한 금액을 다시 확인해 주세요.";
+
+export async function saveTransferThenExpense(
+  db: D1Database,
+  form: FormData,
+  guard?: BalanceGuard,
+) {
   if (textValue(form, "transaction_id"))
     throw new InputError("이체 후 지출은 새 거래로 추가해 주세요.");
 
@@ -76,6 +155,7 @@ export async function saveTransferThenExpense(db: D1Database, form: FormData) {
     SELECT * FROM pair
     WHERE (SELECT COUNT(*) FROM accounts WHERE id IN (?, ?) AND archived_at IS NULL) = 2
       AND NOT EXISTS (SELECT 1 FROM ledger_transactions WHERE id IN (?, ?))
+      ${guard ? `AND ${unchangedBalance}` : ""}
       AND (
         (? IS NULL AND (?='new' OR NOT EXISTS (SELECT 1 FROM matching)))
         OR (? IN (SELECT id FROM matching) AND NOT EXISTS (
@@ -106,6 +186,7 @@ export async function saveTransferThenExpense(db: D1Database, form: FormData) {
       spendingAccount,
       requestKey,
       expenseId,
+      ...(guard ? [guard.revision, guard.accountVersions] : []),
       existingId,
       choice,
       existingId,
@@ -155,6 +236,7 @@ export async function saveTransaction(
   db: D1Database,
   form: FormData,
   recurringId?: string,
+  guard?: BalanceGuard,
 ) {
   const transactionId = textValue(form, "transaction_id");
   const version = Number(textValue(form, "version"));
@@ -236,7 +318,7 @@ export async function saveTransaction(
         WHERE id=? AND version=? AND (?='expense' OR (
           NOT EXISTS (SELECT 1 FROM card_statements WHERE transaction_id=ledger_transactions.id)
           AND NOT EXISTS (SELECT 1 FROM health_notices WHERE transaction_id=ledger_transactions.id)
-        ))`,
+        )) ${guard ? `AND ${unchangedBalance}` : ""}`,
       )
       .bind(
         occurredOn,
@@ -249,6 +331,7 @@ export async function saveTransaction(
         transactionId,
         version,
         kind,
+        ...(guard ? [guard.revision, guard.accountVersions] : []),
       )
       .run();
     if (!result.meta.changes)
@@ -259,9 +342,10 @@ export async function saveTransaction(
     const requestKey = recurringId ?? textValue(form, "request_key", true, 36);
     if (!recurringId && !/^[0-9a-f-]{36}$/i.test(requestKey))
       throw new InputError("화면을 새로고침한 뒤 다시 저장해 주세요.");
-    await db
+    const result = await db
       .prepare(
-        "INSERT INTO ledger_transactions(id,occurred_on,kind,amount_krw,account_id,destination_id,category,note) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
+        `INSERT INTO ledger_transactions(id,occurred_on,kind,amount_krw,account_id,destination_id,category,note)
+         SELECT ?,?,?,?,?,?,?,? WHERE ${guard ? unchangedBalance : "1"} ON CONFLICT(id) DO NOTHING`,
       )
       .bind(
         requestKey,
@@ -272,8 +356,20 @@ export async function saveTransaction(
         destinationId,
         category,
         note,
+        ...(guard ? [guard.revision, guard.accountVersions] : []),
       )
       .run();
+    if (guard && !result.meta.changes) {
+      if (
+        recurringId &&
+        (await db
+          .prepare("SELECT id FROM ledger_transactions WHERE id=?")
+          .bind(recurringId)
+          .first())
+      )
+        return occurredOn.slice(0, 7);
+      throw new ConflictError(balanceConflict);
+    }
   }
   return occurredOn.slice(0, 7);
 }
@@ -285,6 +381,7 @@ export async function deleteTransaction(db: D1Database, form: FormData) {
     form.get("delete_linked") === "yes"
       ? textValue(form, "linked_id", true)
       : null;
+  const guard = await checkLedgerChange(db, linkedId ? [id, linkedId] : [id]);
   const result = linkedId
     ? await db
         .prepare(
@@ -293,7 +390,7 @@ export async function deleteTransaction(db: D1Database, form: FormData) {
           SELECT first.id AS first_id, second.id AS second_id
           FROM ledger_transactions AS first JOIN ledger_transactions AS second
             ON (first.funding_transfer_id=second.id OR second.funding_transfer_id=first.id)
-          WHERE first.id=? AND first.version=? AND second.id=? AND second.version=?
+          WHERE first.id=? AND first.version=? AND second.id=? AND second.version=? AND ${unchangedBalance}
         )
         DELETE FROM ledger_transactions WHERE id IN (
           SELECT first_id FROM pair UNION ALL SELECT second_id FROM pair
@@ -305,11 +402,15 @@ export async function deleteTransaction(db: D1Database, form: FormData) {
           version,
           linkedId,
           Number(textValue(form, "linked_version", true)),
+          guard.revision,
+          guard.accountVersions,
         )
         .run()
     : await db
-        .prepare("DELETE FROM ledger_transactions WHERE id=? AND version=?")
-        .bind(id, version)
+        .prepare(
+          `DELETE FROM ledger_transactions WHERE id=? AND version=? AND ${unchangedBalance}`,
+        )
+        .bind(id, version, guard.revision, guard.accountVersions)
         .run();
   if (!result.meta.changes)
     throw new ConflictError(

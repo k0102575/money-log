@@ -1,3 +1,4 @@
+import { buildBalanceDays } from "~/lib/transaction-balance";
 import { uncachedAction } from "~/lib/page-cache";
 import { cachedPage } from "~/lib/page-cache";
 import { PageHeader } from "~/components/page-header";
@@ -37,12 +38,17 @@ export async function loader({ request }: Route.LoaderArgs) {
     requested > currentMonth;
   const month = preview ? requested : ledgerMonth(requested);
   const { DB } = bindings();
-  const { accounts, rules, plans, rows } = await savingsPageData(
-    DB,
+  const { accounts, rules, plans, rows, checks, movements } =
+    await savingsPageData(DB, month, preview ? false : "link-candidates");
+  return {
+    accounts,
+    rules,
     month,
-    preview ? false : "link-candidates",
-  );
-  return { accounts, rules, month, plans, rows, preview };
+    plans,
+    rows,
+    preview,
+    days: buildBalanceDays(accounts, checks, movements, today()),
+  };
 }
 
 export async function action({ request }: Route.ActionArgs) {

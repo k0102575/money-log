@@ -84,7 +84,11 @@ export function Submit({
 }: React.ComponentProps<typeof Button>) {
   const navigation = useNavigation();
   return (
-    <Button type="submit" disabled={navigation.state !== "idle"} {...props}>
+    <Button
+      type="submit"
+      {...props}
+      disabled={navigation.state !== "idle" || props.disabled}
+    >
       {navigation.state !== "idle" ? "처리 중…" : children}
     </Button>
   );
@@ -175,7 +179,13 @@ export function RecordForm({
     </Form>
   );
 }
-export function AccountFields({ account }: { account?: Account }) {
+export function AccountFields({
+  account,
+  initialType,
+}: {
+  account?: Account;
+  initialType?: string;
+}) {
   return (
     <>
       <div className="form-grid">
@@ -201,7 +211,7 @@ export function AccountFields({ account }: { account?: Account }) {
           <Select
             name="account_type"
             options={accountTypes}
-            defaultValue={account?.account_type ?? "checking"}
+            defaultValue={account?.account_type ?? initialType ?? "checking"}
             required
           />
         </Field>
@@ -227,8 +237,14 @@ export function AccountFields({ account }: { account?: Account }) {
   );
 }
 export function Evidence({
+  onPrecisionChange,
   defaults,
+  summary,
+  children,
 }: {
+  children?: React.ReactNode;
+  onPrecisionChange?: (value: string) => void;
+  summary?: string;
   defaults?: {
     source?: string;
     precision?: string;
@@ -240,11 +256,16 @@ export function Evidence({
   return (
     <details className="rounded-lg border p-3">
       <summary className="cursor-pointer text-xs text-muted-foreground">
-        출처·정확도:{" "}
-        {sources[(defaults?.source ?? "app") as keyof typeof sources]} ·{" "}
-        {precisions[precision as keyof typeof precisions]} (변경 가능)
+        {summary ?? (
+          <>
+            출처·정확도:{" "}
+            {sources[(defaults?.source ?? "app") as keyof typeof sources]} ·{" "}
+            {precisions[precision as keyof typeof precisions]} (변경 가능)
+          </>
+        )}
       </summary>
       <div className="form-grid pt-4">
+        {children}
         <Field label="출처">
           <Select
             name="source"
@@ -257,7 +278,10 @@ export function Evidence({
             name="precision"
             options={precisions}
             value={precision}
-            onChange={(e) => setPrecision(e.target.value)}
+            onChange={(e) => {
+              setPrecision(e.target.value);
+              onPrecisionChange?.(e.target.value);
+            }}
           />
         </Field>
         {precision === "rounded" && (

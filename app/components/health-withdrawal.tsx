@@ -1,3 +1,5 @@
+import { WithdrawalFields } from "./withdrawal-fields";
+import type { BalanceDays } from "~/lib/transaction-balance";
 import { Form } from "react-router";
 import type { ReactNode } from "react";
 import { Button } from "~/components/ui/button";
@@ -7,12 +9,14 @@ import type { healthNoticePage } from "~/lib/health-notices.server";
 type HealthData = Awaited<ReturnType<typeof healthNoticePage>>;
 
 export function HealthWithdrawal({
+  days,
   notice,
   accounts,
   matches,
   csrf,
   busy,
 }: {
+  days: BalanceDays;
   notice: HealthData["notices"][number];
   accounts: HealthData["accounts"];
   matches: HealthData["matches"];
@@ -125,45 +129,13 @@ export function HealthWithdrawal({
             <Form method="post" className="mt-3 grid gap-3 sm:grid-cols-3">
               {csrf}
               {month}
-              <label className="grid min-w-0 gap-1">
-                실제 출금일
-                <input
-                  className={control}
-                  type="date"
-                  name="occurred_on"
-                  required
-                  max={today()}
-                  defaultValue={today()}
-                />
-              </label>
-              <label className="grid min-w-0 gap-1">
-                실제 출금액
-                <input
-                  className={control}
-                  inputMode="numeric"
-                  name="amount"
-                  required
-                  defaultValue={notice.amount.toLocaleString("ko-KR")}
-                />
-              </label>
-              <label className="grid min-w-0 gap-1">
-                출금 계좌
-                <select
-                  className={control}
-                  name="account_id"
-                  required
-                  defaultValue={cma?.id ?? ""}
-                >
-                  <option value="" disabled>
-                    계좌 선택
-                  </option>
-                  {accounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.alias}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <WithdrawalFields
+                days={days}
+                accounts={accounts}
+                amount={notice.amount}
+                date={today()}
+                initial={cma?.id ?? ""}
+              />
               <Button
                 className="sm:justify-self-start"
                 name="intent"

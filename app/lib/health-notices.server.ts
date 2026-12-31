@@ -1,3 +1,4 @@
+import { checkLedgerChange, unchangedBalance } from "./ledger.server.ts";
 import { dateValue, InputError, money, textValue } from "./domain.ts";
 import { ledgerStart } from "./ledger.ts";
 import {
@@ -242,13 +243,18 @@ export async function confirmHealthNotice(db: D1Database, form: FormData) {
     const account = textValue(form, "account_id");
     if (!amount || !account)
       throw new InputError("실제 출금액과 계좌를 확인해 주세요.");
+    const guard = await checkLedgerChange(
+      db,
+      [],
+      [{ account: account, date, amount }],
+    );
     await db.batch([
       db
         .prepare(
           `INSERT INTO ledger_transactions (id,occurred_on,kind,amount_krw,account_id,category,note)
         SELECT ?,?,'expense',?,?,'건강보험료',? FROM health_notices n
         WHERE billing_month=? AND transaction_id IS NULL AND amount>0
-          AND EXISTS (SELECT 1 FROM accounts WHERE id=? AND archived_at IS NULL AND account_type IN (${expenseAccounts}))
+          AND ${unchangedBalance} AND EXISTS (SELECT 1 FROM accounts WHERE id=? AND archived_at IS NULL AND account_type IN (${expenseAccounts}))
           AND NOT EXISTS (SELECT 1 FROM ledger_transactions WHERE occurred_on=? AND amount_krw=? AND account_id=? AND kind='expense')
         ON CONFLICT(id) DO NOTHING`,
         )
@@ -259,6 +265,8 @@ export async function confirmHealthNotice(db: D1Database, form: FormData) {
           account,
           `${month} 건강보험료`,
           month,
+          guard.revision,
+          guard.accountVersions,
           account,
           date,
           amount,

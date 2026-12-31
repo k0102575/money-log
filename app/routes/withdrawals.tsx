@@ -1,3 +1,6 @@
+import { buildBalanceDays } from "~/lib/transaction-balance";
+import { WithdrawalFields, canWithdraw } from "~/components/withdrawal-fields";
+import type { Account } from "~/lib/domain";
 import { Form, Link, useNavigation, useRouteLoaderData } from "react-router";
 import type { Route } from "./+types/withdrawals";
 import { ActionError } from "~/components/forms";
@@ -36,6 +39,14 @@ export async function loader({ request }: Route.LoaderArgs) {
   ]);
   return {
     ...cards,
+    checks: undefined,
+    movements: undefined,
+    days: buildBalanceDays(
+      cards.accounts as Pick<Account, "id" | "account_type">[],
+      cards.checks,
+      cards.movements,
+      today(),
+    ),
     health,
     month: ledgerMonth(new URL(request.url).searchParams.get("month")),
     pushPublicKey: pushConfiguration(env)?.publicKey,
@@ -151,6 +162,7 @@ export default function Withdrawals({
       return (
         <HealthWithdrawal
           key={entry.row.billing_month}
+          days={loaderData.days}
           notice={entry.row}
           accounts={health.accounts}
           matches={health.matches}
@@ -171,7 +183,14 @@ export default function Withdrawals({
     const quickAccount =
       canConfirm &&
       statement.expectedWithdrawal <= currentDate &&
-      !matches.length
+      !matches.length &&
+      defaultCma &&
+      canWithdraw(
+        loaderData.days,
+        defaultCma.id,
+        statement.expectedWithdrawal,
+        statement.amount,
+      )
         ? defaultCma
         : undefined;
     return (
@@ -361,49 +380,17 @@ export default function Withdrawals({
               <Form method="post" className="mt-3 grid gap-3 sm:grid-cols-3">
                 {csrf}
                 <input type="hidden" name="statement_id" value={statement.id} />
-                <label className="grid min-w-0 gap-1">
-                  실제 출금일
-                  <input
-                    type="date"
-                    name="occurred_on"
-                    required
-                    max={currentDate}
-                    defaultValue={
-                      statement.expectedWithdrawal <= currentDate
-                        ? statement.expectedWithdrawal
-                        : currentDate
-                    }
-                    className="min-h-10 min-w-0 rounded-md border bg-background px-2"
-                  />
-                </label>
-                <label className="grid min-w-0 gap-1">
-                  실제 출금액
-                  <input
-                    name="amount"
-                    inputMode="numeric"
-                    required
-                    defaultValue={statement.amount.toLocaleString("ko-KR")}
-                    className="min-h-10 min-w-0 rounded-md border bg-background px-2"
-                  />
-                </label>
-                <label className="grid min-w-0 gap-1">
-                  출금 계좌
-                  <select
-                    name="account_id"
-                    required
-                    defaultValue={activeAccounts[0]?.id ?? ""}
-                    className="min-h-10 min-w-0 rounded-md border bg-background px-2"
-                  >
-                    {!activeAccounts.length && (
-                      <option value="">사용 가능한 계좌가 없어요</option>
-                    )}
-                    {activeAccounts.map((account) => (
-                      <option key={account.id} value={account.id}>
-                        {account.alias}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <WithdrawalFields
+                  days={loaderData.days}
+                  accounts={activeAccounts}
+                  amount={statement.amount}
+                  date={
+                    statement.expectedWithdrawal <= currentDate
+                      ? statement.expectedWithdrawal
+                      : currentDate
+                  }
+                  initial={activeAccounts[0]?.id ?? ""}
+                />
                 <Button
                   className="sm:justify-self-start"
                   name="intent"
@@ -423,14 +410,16 @@ export default function Withdrawals({
     <main className="page finance-page">
       <FinanceHeader
         title="출금 확인"
-        context="카드대금과 건강보험료를 확인하고 실제 출금을 기록해요."
+        context={`전체 기간의 카드대금과 건강보험료를 확인해요. 가계부로 돌아가면 ${Number(month.slice(5))}월이 열려요.`}
         actions={
           <Button variant="outline" asChild>
             <Link to={`/ledger?month=${month}`}>가계부로</Link>
           </Button>
         }
       />
-      <PushSettings csrf={session?.csrf ?? ""} publicKey={pushPublicKey} />
+      <div id="push">
+        <PushSettings csrf={session?.csrf ?? ""} publicKey={pushPublicKey} />
+      </div>
       {(actionData || health.blocked.length > 0) && (
         <div>
           <ActionError
@@ -471,15 +460,21 @@ export default function Withdrawals({
       )}
       <section aria-label="확인할 출금" className="grid gap-3">
         <h2 className="text-lg font-semibold">
-          확인할 출금{" "}
-          <span className="text-sm font-normal text-muted-foreground">
-            {pending.length}건
-          </span>
+          {connected || pending.length ? "확인할 출금" : "Gmail 연결 필요"}{" "}
+          {(connected || pending.length > 0) && (
+            <span className="text-sm font-normal text-muted-foreground">
+              {pending.length}건
+            </span>
+          )}
         </h2>
         {pending.length ? (
           pending.map(renderEntry)
         ) : (
-          <p className="text-sm text-muted-foreground">확인할 출금이 없어요.</p>
+          <p className="text-sm text-muted-foreground">
+            {connected
+              ? "확인할 출금이 없어요."
+              : "Gmail 연결과 명세서 비밀번호를 설정하면 출금 내역을 가져올 수 있어요."}
+          </p>
         )}
       </section>
       <section aria-label="청구 내역 가져오기">

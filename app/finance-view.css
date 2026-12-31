@@ -1042,6 +1042,13 @@ details[open] > .finance-disclosure .lucide-chevron-down {
   border-radius: 0.65rem;
 }
 
+.transaction-editor-footer .finance-primary:disabled {
+  background: var(--finance-soft);
+  color: var(--muted-foreground);
+  border: 1px solid var(--finance-line);
+  opacity: 1;
+}
+
 .transaction-editor-error {
   padding: 0.65rem 1.1rem 0;
 }

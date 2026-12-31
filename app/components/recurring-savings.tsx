@@ -1,3 +1,5 @@
+import { previewBalance, type BalanceDays } from "~/lib/transaction-balance";
+import { balanceWon } from "~/lib/balance";
 import { useEffect, useState } from "react";
 import {
   ActionError,
@@ -25,60 +27,173 @@ import { today, won } from "~/lib/domain";
 import { ledgerStart } from "~/lib/ledger";
 import type { loader } from "~/routes/recurring";
 
-function CmaFundingFields({ options }: { options: Record<string, string> }) {
+function CmaFundingFields({
+  options,
+  days,
+  account,
+  date,
+  amount,
+}: {
+  options: Record<string, string>;
+  days: BalanceDays;
+  account: string;
+  date: string;
+  amount: number;
+}) {
   const [enabled, setEnabled] = useState(false);
   const firstAccount = Object.keys(options)[0];
-  if (!firstAccount) return null;
+  const [source, setSource] = useState(firstAccount);
+  const [fundDate, setFundDate] = useState("");
+  const [fundAmount, setFundAmount] = useState("");
+  const [day, setDay] = useState(date);
+  const [value, setValue] = useState(amount);
+  const transferDate = fundDate || day;
+  const transferAmount = Number(fundAmount.replaceAll(",", "") || value);
+  const funding =
+    enabled && source && transferDate && Number.isSafeInteger(transferAmount)
+      ? previewBalance(days, {
+          kind: "transfer",
+          source,
+          destination: account,
+          date: transferDate,
+          amount: transferAmount,
+          linked: false,
+        })
+      : null;
+  const error = funding?.unknown
+    ? "CMA 잔액을 먼저 입력해 주세요."
+    : funding?.exceeds
+      ? "CMA 잔액이 부족해요."
+      : "";
+  const preview = previewBalance(days, {
+    kind: "expense",
+    source: account,
+    date: day,
+    amount: Number.isSafeInteger(value) ? value : 0,
+    destination: "",
+    linked: false,
+    funding: funding
+      ? { date: transferDate, amount: transferAmount }
+      : undefined,
+  });
+  const paymentError = !day
+    ? ""
+    : funding && transferDate > day
+      ? "CMA 이체일을 납입일과 같거나 이전으로 지정해 주세요."
+      : preview.unknown
+        ? "납입일 기준 잔액을 먼저 입력해 주세요."
+        : preview.exceeds
+          ? "출금 잔액이 부족해요."
+          : "";
   return (
-    <div className="space-y-3 rounded-lg border p-3">
-      <label className="flex items-center gap-2 text-sm font-medium">
-        <input
-          type="checkbox"
-          checked={enabled}
-          onChange={(event) => setEnabled(event.target.checked)}
-        />
-        CMA에서 충당한 이체도 함께 기록
-      </label>
-      {enabled && (
-        <div className="space-y-3">
-          <Field label="CMA 계좌">
-            <Select
-              name="funding_account_id"
-              options={options}
-              defaultValue={firstAccount}
-              required
+    <>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="실제 납입일">
+          <Input
+            type="date"
+            name="occurred_on"
+            required
+            min={ledgerStart}
+            max={today()}
+            value={day}
+            onChange={(e) => setDay(e.target.value)}
+          />
+        </Field>
+        <Field
+          label="실제 금액 (원)"
+          hint={
+            day && preview.max !== null
+              ? `입력 가능 ${balanceWon(String(preview.max))}`
+              : undefined
+          }
+        >
+          <MoneyInput
+            name="amount"
+            required
+            defaultValue={amount}
+            onInput={(e) =>
+              setValue(Number(e.currentTarget.value.replaceAll(",", "")))
+            }
+            ref={(node) => {
+              node?.setCustomValidity(paymentError);
+            }}
+          />
+          {paymentError && (
+            <span className="text-sm text-destructive" role="alert">
+              {paymentError}
+            </span>
+          )}
+        </Field>
+      </div>
+      {firstAccount && (
+        <div className="space-y-3 rounded-lg border p-3">
+          <label className="flex items-center gap-2 text-sm font-medium">
+            <input
+              type="checkbox"
+              checked={enabled}
+              onChange={(event) => setEnabled(event.target.checked)}
             />
-          </Field>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field
-              label="CMA 이체일 (선택)"
-              hint="비우면 납입일과 같은 날짜로 기록합니다."
-            >
-              <Input
-                type="date"
-                name="funding_date"
-                min={ledgerStart}
-                max={today()}
-              />
-            </Field>
-            <Field
-              label="CMA 이체액 (선택)"
-              hint="비우면 실제 납입액을 사용합니다."
-            >
-              <MoneyInput name="funding_amount" />
-            </Field>
-          </div>
-          <p className="helper">
-            이미 가계부에 기록한 CMA 이체는 체크를 해제해 주세요.
-          </p>
+            CMA에서 충당한 이체도 함께 기록
+          </label>
+          {enabled && (
+            <div className="space-y-3">
+              <Field label="CMA 계좌">
+                <Select
+                  name="funding_account_id"
+                  options={options}
+                  onChange={(e) => setSource(e.target.value)}
+                  defaultValue={firstAccount}
+                  required
+                />
+              </Field>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field
+                  label="CMA 이체일 (선택)"
+                  hint="비우면 납입일과 같은 날짜로 기록합니다."
+                >
+                  <Input
+                    type="date"
+                    name="funding_date"
+                    onChange={(e) => setFundDate(e.target.value)}
+                    min={ledgerStart}
+                    max={today()}
+                  />
+                </Field>
+                <Field
+                  label="CMA 이체액 (선택)"
+                  hint="비우면 실제 납입액을 사용합니다."
+                >
+                  <MoneyInput
+                    name="funding_amount"
+                    onInput={(e) => setFundAmount(e.currentTarget.value)}
+                    ref={(node) => {
+                      node?.setCustomValidity(error);
+                    }}
+                  />
+                  {funding?.max != null && (
+                    <p className="helper">
+                      CMA 이체 가능 {balanceWon(String(funding.max))}
+                    </p>
+                  )}
+                  {error && (
+                    <p role="alert" className="text-destructive">
+                      {error}
+                    </p>
+                  )}
+                </Field>
+              </div>
+              <p className="helper">
+                이미 가계부에 기록한 CMA 이체는 체크를 해제해 주세요.
+              </p>
+            </div>
+          )}
         </div>
       )}
-    </div>
+    </>
   );
 }
-
 export function RecurringSavings({
-  data: { accounts, month, plans, rules, rows, preview },
+  data: { days, accounts, month, plans, rules, rows, preview },
 }: {
   data: Awaited<ReturnType<typeof loader>>;
 }) {
@@ -123,7 +238,9 @@ export function RecurringSavings({
       <div className="flex items-center justify-between gap-3">
         <div>
           <h2 className="section-title">
-            {preview ? `${financeMonth(month)} 예정 납입` : "이번 달 납입"}
+            {preview
+              ? `${financeMonth(month)} 예정 납입`
+              : `${financeMonth(month)} 납입`}
           </h2>
           {!preview && (
             <p className="helper mt-1">은행에서 출금된 뒤 납입을 확인하세요.</p>
@@ -324,26 +441,11 @@ export function RecurringSavings({
                           name="rule"
                           value={JSON.stringify(rule)}
                         />
-                        <div className="grid gap-3 sm:grid-cols-2">
-                          <Field label="실제 납입일">
-                            <Input
-                              type="date"
-                              name="occurred_on"
-                              required
-                              min={ledgerStart}
-                              max={today()}
-                              defaultValue={due && due <= today() ? due : ""}
-                            />
-                          </Field>
-                          <Field label="실제 금액 (원)">
-                            <MoneyInput
-                              name="amount"
-                              required
-                              defaultValue={rule.amount_krw}
-                            />
-                          </Field>
-                        </div>
                         <CmaFundingFields
+                          days={days}
+                          account={rule.account_id}
+                          date={due && due <= today() ? due : ""}
+                          amount={rule.amount_krw}
                           options={Object.fromEntries(
                             sources
                               .filter(
@@ -557,8 +659,11 @@ export function RecurringSavings({
                   )}
                 </RecordForm>
               ) : (
-                <Link to="/accounts/new" className="text-sm text-primary">
-                  출금 계좌와 적금·청약 계좌 등록하기 →
+                <Link
+                  to={`/accounts/new?recurring=${sources.length ? "savings" : "checking"}`}
+                  className="text-sm text-primary"
+                >
+                  {sources.length ? "적금·청약" : "출금"} 계좌 등록하기 →
                 </Link>
               ))}
             {panel === "stop" && (

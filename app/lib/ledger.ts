@@ -17,6 +17,7 @@ export const transferCategories = {
 export interface Transaction {
   id: string;
   occurred_on: string;
+  created_at?: string;
   kind: keyof typeof ledgerKinds;
   amount_krw: number;
   account_id: string;

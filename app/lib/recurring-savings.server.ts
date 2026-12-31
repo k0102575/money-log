@@ -1,5 +1,7 @@
+import { checkLedgerChange, unchangedBalance } from "./ledger.server.ts";
 import { dateValue, InputError, money, textValue, today } from "./domain.ts";
 import type { Account } from "./domain.ts";
+import type { CashCheck, Movement } from "./balance.ts";
 import type { Transaction } from "./ledger.ts";
 import { ledgerStart } from "./ledger.ts";
 import { saveTransaction } from "./ledger.server.ts";
@@ -219,6 +221,15 @@ export async function confirmSavings(
     const account = plan.rule.account_id;
     const paymentId = savingsId(destination, month);
     const fundingId = `funding:${paymentId}`;
+    const guard = await checkLedgerChange(
+      db,
+      [],
+      [
+        { account: fundingAccount, date: fundingDate, amount: fundingAmount },
+        { account, date: occurredOn, amount },
+      ],
+      { account, date: fundingDate, amount: fundingAmount },
+    );
     const result = await db
       .prepare(
         `
@@ -227,7 +238,7 @@ export async function confirmSavings(
       )
       INSERT INTO ledger_transactions(id, occurred_on, kind, amount_krw, account_id, destination_id, category, funding_transfer_id)
       SELECT id, occurred_on, 'transfer', amount_krw, account_id, destination_id, category, funding_transfer_id FROM pair
-      WHERE (SELECT COUNT(*) FROM accounts WHERE id IN (?, ?, ?) AND archived_at IS NULL) = 3
+      WHERE ${unchangedBalance} AND (SELECT COUNT(*) FROM accounts WHERE id IN (?, ?, ?) AND archived_at IS NULL) = 3
         AND EXISTS (SELECT 1 FROM accounts WHERE id=? AND account_type='cma')
         AND NOT EXISTS (
           SELECT 1 FROM ledger_transactions WHERE id IN (?, ?)
@@ -250,6 +261,8 @@ export async function confirmSavings(
         account,
         destination,
         fundingId,
+        guard.revision,
+        guard.accountVersions,
         fundingAccount,
         account,
         destination,
@@ -285,7 +298,20 @@ export async function confirmSavings(
   transaction.set("transfer_category", "saving");
   transaction.set("account_id", plan.rule.account_id);
   transaction.set("destination_id", destination);
-  await saveTransaction(db, transaction, savingsId(destination, month));
+  const amount = money(textValue(form, "amount"));
+  if (!amount) throw new InputError("납입액을 확인해 주세요.");
+  const guard = await checkLedgerChange(
+    db,
+    [],
+    [
+      {
+        account: plan.rule.account_id,
+        date: dateValue(textValue(form, "occurred_on"), ledgerStart),
+        amount,
+      },
+    ],
+  );
+  await saveTransaction(db, transaction, savingsId(destination, month), guard);
 }
 
 export async function manageSavingsRule(db: D1Database, form: FormData) {
@@ -326,18 +352,22 @@ export async function manageSavingsRule(db: D1Database, form: FormData) {
 export async function savingsPageData(
   db: D1Database,
   month: string,
-  includeLedger: boolean | "link-candidates" = false,
+  includeLedger: boolean | "link-candidates" | "editor" = false,
 ) {
   const queries = [
     db.prepare(
       "SELECT * FROM accounts ORDER BY archived_at IS NOT NULL,created_at,id",
     ),
     savingsRulesQuery(db),
-    db
-      .prepare(
-        "SELECT id,occurred_on,amount_krw,account_id FROM ledger_transactions WHERE id>=? AND id<?",
-      )
-      .bind(`saving:${month}:`, `saving:${month};`),
+    // The monthly editor also needs later movements to limit backdated debits.
+    // Reuse the savings lookup in this batch and omit notes and other private fields.
+    includeLedger === "editor" || includeLedger === "link-candidates"
+      ? balanceQuery(db)
+      : db
+          .prepare(
+            "SELECT id,occurred_on,amount_krw,account_id FROM ledger_transactions WHERE id>=? AND id<?",
+          )
+          .bind(`saving:${month}:`, `saving:${month};`),
   ];
   if (includeLedger === "link-candidates") {
     const [start, end] = linkDateRange(month);
@@ -378,10 +408,28 @@ export async function savingsPageData(
   const results = await db.batch(queries);
   const accounts = results[0].results as unknown as Account[];
   const rules = results[1].results as unknown as SavingsRule[];
-  const confirmed = results[2].results as unknown as Transaction[];
+  type LedgerRow = Pick<
+    Transaction,
+    "id" | "account_id" | "amount_krw" | "occurred_on"
+  >;
+  const confirmed: LedgerRow[] = [];
+  const { checks, movements } = splitBalances(
+    includeLedger === "editor" || includeLedger === "link-candidates"
+      ? results[2].results
+      : [],
+  );
+  if (includeLedger === "editor" || includeLedger === "link-candidates") {
+    confirmed.push(
+      ...movements.filter((row) => row.id.startsWith(`saving:${month}:`)),
+    );
+  } else {
+    confirmed.push(...(results[2].results as unknown as LedgerRow[]));
+  }
   return {
     accounts,
     rules,
+    checks,
+    movements,
     plans: projectSavings(rules, month, confirmed, accounts),
     rows: (results[3]?.results ?? []) as unknown as (Transaction & {
       linked_id?: string | null;
@@ -391,4 +439,46 @@ export async function savingsPageData(
       linked_kind?: Transaction["kind"] | null;
     })[],
   };
+}
+export function balanceQuery(db: D1Database) {
+  return db.prepare(`
+          SELECT id,occurred_on,amount_krw,account_id,kind,destination_id,created_at,
+                 NULL AS before_day_transactions,NULL AS included_day_net
+          FROM ledger_transactions
+          UNION ALL
+          SELECT id,as_of_date,amount_krw,account_id,NULL,NULL,recorded_at,
+                 before_day_transactions,included_day_net
+          FROM account_observations WHERE metric='cash_balance' AND superseded_by IS NULL
+        `);
+}
+export function splitBalances(results: unknown[]) {
+  type LedgerRow = Pick<
+    Transaction,
+    "id" | "account_id" | "amount_krw" | "occurred_on"
+  >;
+  type BalanceRow = LedgerRow &
+    (
+      | Movement
+      | ({ kind: null; created_at: string } & Pick<
+          CashCheck,
+          "before_day_transactions" | "included_day_net"
+        >)
+    );
+  const movements: (Movement & { id: string })[] = [];
+  const checks: CashCheck[] = [];
+  for (const row of results as BalanceRow[]) {
+    if (row.kind !== null) {
+      movements.push(row);
+    } else {
+      checks.push({
+        account_id: row.account_id,
+        amount_krw: row.amount_krw,
+        as_of_date: row.occurred_on,
+        recorded_at: row.created_at,
+        before_day_transactions: row.before_day_transactions,
+        included_day_net: row.included_day_net,
+      });
+    }
+  }
+  return { checks, movements };
 }

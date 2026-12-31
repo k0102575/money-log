@@ -4,7 +4,7 @@ import { balanceHistory } from "../app/lib/balance.ts";
 import type { Observation } from "../app/lib/domain.ts";
 import type { Transaction } from "../app/lib/ledger.ts";
 
-test("CMA 확인일에 차이를 계산하고 다음 날 거래부터 새 잔액에 반영한다", () => {
+test("CMA 확인일의 거래 전 잔액과 거래 후 잔액을 구분한다", () => {
   const observation = (date: string, amount: number): Observation => ({
     id: date,
     account_id: "cma",
@@ -47,6 +47,55 @@ test("CMA 확인일에 차이를 계산하고 다음 날 거래부터 새 잔액
     observation("2026-10-27", 1000),
     observation("2026-11-10", 9100),
   ];
+  const check = {
+    ...confirmations[1],
+    recorded_at: "2026-11-10T04:03:49.108Z",
+  };
+  const transfers = [
+    { ...rows[1], created_at: "2026-11-10 04:01:00" },
+    {
+      ...transaction(check.as_of_date, "transfer", 3000, "bank", "cma"),
+      created_at: "2026-11-10 04:48:16",
+    },
+    {
+      ...transaction(check.as_of_date, "transfer", 500, "other", "cma"),
+      created_at: "2026-11-10 04:48:29",
+    },
+    {
+      ...transaction(check.as_of_date, "transfer", 100),
+      created_at: "2026-11-10 05:00:00",
+    },
+    {
+      ...transaction(check.as_of_date, "income", 13),
+      created_at: "2026-11-10 05:01:00",
+    },
+    rows[0],
+  ];
+  const live = balanceHistory(
+    "cma",
+    [confirmations[0], check],
+    transfers,
+    check.as_of_date,
+    true,
+  );
+  assert.equal(live.calculated, "12513");
+  assert.equal(live.adjustments[0].expected, "9000");
+  const next = observation("2026-11-11", 12523);
+  const reconciled = balanceHistory(
+    "cma",
+    [check, next],
+    transfers,
+    next.as_of_date,
+    true,
+  );
+  assert.equal(reconciled.adjustments[0].difference, "10");
+  assert.equal(reconciled.calculated, "12523");
+  const backdated = { ...check, recorded_at: "2026-11-10T15:00:00.000Z" };
+  assert.equal(
+    balanceHistory("cma", [backdated], transfers, next.as_of_date, false)
+      .calculated,
+    "9100",
+  );
   const result = balanceHistory("cma", confirmations, rows, "2026-11-11", true);
   assert.equal(result.calculated, "12100");
   assert.deepEqual(result.adjustments, [

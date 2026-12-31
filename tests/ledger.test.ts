@@ -233,6 +233,11 @@ test("card and health withdrawals cannot share one ledger entry; actual amounts 
       tracking_start_date: "2026-11-01",
     }),
   );
+  sql
+    .prepare(
+      "INSERT INTO account_observations(id,account_id,metric,amount_krw,as_of_date,source,precision,recorded_at) VALUES ('start',?,'cash_balance',10000,'2026-11-01','app','exact','2026-11-01')",
+    )
+    .run(account);
   const expense = crypto.randomUUID();
   const base = {
     account_id: account,
@@ -272,6 +277,20 @@ test("card and health withdrawals cannot share one ledger entry; actual amounts 
   assert.equal((await healthNoticePage(db)).notices[0].amount_krw, 11000);
   await deleteTransaction(db, form({ transaction_id: expense, version: 2 }));
   assert.equal((await healthNoticePage(db)).notices[0].transaction_id, null);
+  await assert.rejects(
+    confirmCardStatement(
+      db,
+      form({ ...base, amount: 10001, statement_id: "card-id" }),
+    ),
+    /부족/,
+  );
+  await assert.rejects(
+    confirmHealthNotice(
+      db,
+      form({ ...base, amount: 10001, billing_month: "2026-10" }),
+    ),
+    /부족/,
+  );
   await confirmCardStatement(db, form({ ...base, statement_id: "card-id" }));
   await confirmCardStatement(db, form({ ...base, statement_id: "card-id" }));
   assert.equal(

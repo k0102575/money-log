@@ -1,7 +1,7 @@
 import { uncachedAction } from "~/lib/page-cache";
 import { PageHeader } from "~/components/page-header";
 export { shouldRevalidate } from "~/lib/revalidation";
-import { Link, redirect, useActionData } from "react-router";
+import { Link, redirect, useSearchParams, useActionData } from "react-router";
 import type { Route } from "./+types/account-new";
 import { mutation, requireSession } from "~/lib/auth.server";
 import { bindings } from "~/lib/env.server";
@@ -24,13 +24,14 @@ export async function action({ request }: Route.ActionArgs) {
     const f = await request.formData();
     await mutation(request, f);
     return redirect(
-      `/accounts/${await createAccount(bindings().DB, f)}?created=1`,
+      `/accounts/${await createAccount(bindings().DB, f)}?created=1${new URL(request.url).searchParams.has("recurring") ? "&recurring=1" : ""}`,
     );
   } catch (e) {
     return actionFailure(e);
   }
 }
 export default function NewAccount() {
+  const [params] = useSearchParams();
   const result = useActionData<typeof action>();
   return (
     <main className="page max-w-3xl">
@@ -44,7 +45,11 @@ export default function NewAccount() {
         <CardContent className="p-6 md:p-8">
           <RecordForm className="space-y-6">
             <Csrf />
-            <AccountFields />
+            <AccountFields
+              initialType={
+                params.get("recurring") === "savings" ? "savings" : "checking"
+              }
+            />
             <div className="flex justify-end border-t pt-5">
               <Submit>계좌 등록</Submit>
             </div>

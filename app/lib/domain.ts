@@ -137,6 +137,7 @@ export interface Account {
 }
 export interface Observation {
   before_day_transactions?: number;
+  included_day_net?: string | null;
   id: string;
   account_id: string;
   metric: Metric;

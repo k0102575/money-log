@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { testDb } from "./db-adapter.ts";
 import {
+  checkBalance,
   createAccount,
   detail,
   getAccount,
@@ -320,6 +321,140 @@ test("로그아웃·만료 세션을 삭제해도 확정 보고서와 원문이 
       before.markdown,
     );
     await assert.rejects(() => readReport(t.db, draft, "next-login"));
+  } finally {
+    t.close();
+  }
+});
+
+test("기존 CMA 확인 이후 차액만 이자로 기록하고 재확인·동시 제출·당일 거래를 처리한다", async () => {
+  const t = testDb();
+  try {
+    const id = await createAccount(
+      t.db,
+      form({ ...base, account_type: "cma" }),
+    );
+    const bank = await createAccount(t.db, form({ ...base, alias: "은행" }));
+    const date = today();
+    const load = () => detail(t.db, id);
+    const confirmation = async (method: string, amount: number) => {
+      const d = await load();
+      const f = form({
+        ...evidence,
+        date,
+        method,
+        amount,
+        version: d.account.version,
+        ledger_revision: d.ledgerRevision,
+        expected: d.balance?.calculated ?? "",
+        reason: "누락된 거래",
+      });
+      return () => checkBalance(t.db, d.account, f);
+    };
+    const insert = t.sql.prepare(
+      "INSERT INTO ledger_transactions(id,occurred_on,kind,amount_krw,account_id,destination_id,category) VALUES(?,?,?,?,?,?,'general')",
+    );
+    await saveMoney(
+      t.db,
+      await getAccount(t.db, id),
+      form({
+        ...evidence,
+        version: 1,
+        metric: "cash_balance",
+        as_of_date: "2026-10-30",
+        amount: 900,
+      }),
+    );
+    await saveMoney(
+      t.db,
+      await getAccount(t.db, id),
+      form({
+        ...evidence,
+        version: 2,
+        metric: "cash_balance",
+        as_of_date: "2026-10-31",
+        amount: 1000,
+      }),
+    );
+    assert.equal((await load()).balance?.calculated, "1000");
+    await assert.rejects(await confirmation("interest", 800));
+    const record = await confirmation("interest", 1213);
+    t.sql.exec(
+      "CREATE TRIGGER fail_confirmation BEFORE INSERT ON account_observations BEGIN SELECT RAISE(ABORT,'test rollback'); END;",
+    );
+    await assert.rejects(record, /test rollback/);
+    assert.equal((await load()).balance?.calculated, "1000");
+    assert.equal((await load()).recent.length, 0);
+    t.sql.exec("DROP TRIGGER fail_confirmation");
+    await record();
+    await assert.rejects(record);
+    assert.equal((await load()).balance?.calculated, "1213");
+    await assert.rejects(await confirmation("interest", 1213));
+    await (
+      await confirmation("confirm", 1213)
+    )();
+    assert.equal((await load()).balance?.calculated, "1213");
+    const stale = await confirmation("interest", 1413);
+    insert.run("in", date, "income", 20, id, null);
+    await assert.rejects(stale);
+    insert.run("out", date, "expense", 10, id, null);
+    insert.run("transfer", date, "transfer", 300, bank, id);
+    insert.run("return", date, "transfer", 100, id, bank);
+    insert.run("repay", date, "repayment", 5, id, null);
+    assert.equal((await load()).balance?.calculated, "1418");
+    await (
+      await confirmation("adjust", 1400)
+    )();
+    assert.equal((await load()).balance?.calculated, "1400");
+    assert.equal(
+      t.sql
+        .prepare(
+          "SELECT SUM(amount_krw) total FROM ledger_transactions WHERE category='이자'",
+        )
+        .get()?.total,
+      213,
+    );
+    assert.equal((await load()).observations.length, 5);
+    assert.equal((await load()).balance?.adjustments[0].difference, "-18");
+    const bankState = await detail(t.db, bank);
+    await checkBalance(
+      t.db,
+      bankState.account,
+      form({
+        ...evidence,
+        date,
+        version: bankState.account.version,
+        ledger_revision: bankState.ledgerRevision,
+        expected: "",
+        method: "initial",
+        amount: 500,
+      }),
+    );
+    assert.equal((await detail(t.db, bank)).balance?.calculated, "500");
+    insert.run("again", date, "transfer", 50, id, bank);
+    assert.equal((await detail(t.db, bank)).balance?.calculated, "550");
+    assert.equal((await load()).balance?.calculated, "1350");
+    const bankCheck = await detail(t.db, bank);
+    const checkBank = (method: string) =>
+      checkBalance(
+        t.db,
+        bankCheck.account,
+        form({
+          ...evidence,
+          date,
+          version: bankCheck.account.version,
+          ledger_revision: bankCheck.ledgerRevision,
+          expected: "550",
+          amount: 563,
+          method,
+          reason: "누락 이체",
+        }),
+      );
+    await assert.rejects(checkBank("interest"));
+    await checkBank("adjust");
+    const updated = await detail(t.db, bank);
+    assert.equal(updated.balance?.calculated, "563");
+    assert.equal(updated.recent.length, bankCheck.recent.length);
+    assert.equal(updated.ledgerRevision, bankCheck.ledgerRevision);
   } finally {
     t.close();
   }

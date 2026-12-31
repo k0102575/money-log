@@ -1,6 +1,5 @@
-import { balanceHistory } from "./balance.ts";
-import { ledgerStart } from "./ledger.ts";
-import type { Transaction } from "./ledger.ts";
+import { balanceHistory, movementAmount } from "./balance.ts";
+import { ledgerStart, type Transaction } from "./ledger.ts";
 import {
   accountTypes,
   choice,
@@ -63,22 +62,43 @@ export async function detail(db: D1Database, accountId: string) {
         "SELECT q.* FROM product_observations q JOIN investment_products p ON q.product_id=p.id WHERE p.account_id=? ORDER BY q.as_of_date DESC,q.recorded_at DESC",
       )
       .bind(accountId),
+    db.prepare("SELECT revision FROM ledger_revision WHERE id=1"),
     db
       .prepare(
-        "SELECT * FROM ledger_transactions WHERE occurred_on<=? AND (account_id=? OR destination_id=?)",
+        "SELECT t.*, peer.alias AS peer FROM ledger_transactions t LEFT JOIN accounts peer ON peer.id=CASE WHEN t.account_id=? THEN t.destination_id ELSE t.account_id END WHERE t.occurred_on<=? AND (t.account_id=? OR t.destination_id=?) ORDER BY t.occurred_on DESC,t.created_at DESC,t.id DESC",
       )
-      .bind(asOf, accountId, accountId),
+      .bind(accountId, asOf, accountId, accountId),
   ]);
   const observations = results[0].results as unknown as Observation[];
+  const transactions = results[4].results as unknown as (Transaction & {
+    peer: string | null;
+  })[];
+
   return {
     account,
     observations,
+    asOf,
+    ledgerRevision: Number(
+      (results[3].results[0] as { revision: number }).revision,
+    ),
+    interestAmounts: Object.fromEntries(
+      transactions
+        .filter((t) => t.id.startsWith("interest:") && t.kind === "income")
+        .map((t) => [t.id.slice(9), t.amount_krw]),
+    ),
+    recent: transactions.slice(0, 5).map((row) => ({
+      id: row.id,
+      date: row.occurred_on,
+      kind: row.kind,
+      label: row.kind === "transfer" ? row.peer : row.note || row.category,
+      change: movementAmount(row, accountId).toString(),
+    })),
     balance: isInvestment(account.account_type)
       ? null
       : balanceHistory(
           accountId,
           observations,
-          results[3].results as unknown as Transaction[],
+          transactions,
           asOf,
           account.account_type === "cma",
         ),
@@ -91,10 +111,14 @@ export async function snapshot(
   asOf: string,
   ledgerScope: boolean | "all" = false,
   includeProducts = true,
-): Promise<Snapshot> {
+): Promise<Snapshot & { ledgerRevision?: number }> {
   dateValue(asOf);
   const result = await db.batch([
-    db.prepare("SELECT * FROM accounts ORDER BY created_at,id"),
+    db.prepare(
+      ledgerScope === "all" && !includeProducts
+        ? "SELECT *, (SELECT revision FROM ledger_revision WHERE id=1) AS ledger_revision FROM accounts ORDER BY created_at,id"
+        : "SELECT * FROM accounts ORDER BY created_at,id",
+    ),
     db.prepare("SELECT * FROM account_observations"),
     ...(includeProducts
       ? [
@@ -117,7 +141,11 @@ export async function snapshot(
         ]
       : []),
   ]);
+  const revision = (
+    result[0].results[0] as { ledger_revision?: number } | undefined
+  )?.ledger_revision;
   return {
+    ledgerRevision: revision,
     asOf,
     transactions: result[includeProducts ? 4 : 2]?.results as unknown as
       Transaction[] | undefined,
@@ -132,7 +160,12 @@ export async function snapshot(
       : [],
   };
 }
-function guard(db: D1Database, a: Account, form: FormData) {
+function guard(
+  db: D1Database,
+  a: Account,
+  form: FormData,
+  ledgerRevision: number | null = null,
+) {
   const version = Number(textValue(form, "version", true));
   if (!Number.isSafeInteger(version) || version !== a.version)
     throw new ConflictError(
@@ -140,9 +173,9 @@ function guard(db: D1Database, a: Account, form: FormData) {
     );
   return db
     .prepare(
-      "UPDATE accounts SET version=CASE WHEN version=? THEN version+1 ELSE 0 END,updated_at=? WHERE id=?",
+      "UPDATE accounts SET version=CASE WHEN version=? AND (? IS NULL OR (SELECT revision FROM ledger_revision WHERE id=1)=?) THEN version+1 ELSE 0 END,updated_at=? WHERE id=?",
     )
-    .bind(version, now(), a.id);
+    .bind(version, ledgerRevision, ledgerRevision, now(), a.id);
 }
 async function commit(db: D1Database, statements: D1PreparedStatement[]) {
   try {
@@ -244,10 +277,11 @@ function obsInsert(
   old?: Observation,
   reason = "",
   beforeDayTransactions = false,
+  includedDayNet: string | null = null,
 ) {
   return db
     .prepare(
-      "INSERT INTO account_observations(id,account_id,metric,amount_krw,as_of_date,source,source_note,precision,rounding_unit,revision_of,correction_reason,recorded_at,before_day_transactions) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      "INSERT INTO account_observations(id,account_id,metric,amount_krw,as_of_date,source,source_note,precision,rounding_unit,revision_of,correction_reason,recorded_at,before_day_transactions,included_day_net) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )
     .bind(
       newId,
@@ -263,8 +297,113 @@ function obsInsert(
       reason,
       now(),
       beforeDayTransactions ? 1 : 0,
+      includedDayNet,
     );
 }
+export async function checkBalance(db: D1Database, a: Account, form: FormData) {
+  if (a.archived_at || isInvestment(a.account_type))
+    throw new InputError("잔액을 확인할 수 없는 계좌입니다.");
+  const asOf = today();
+  if (asOf !== textValue(form, "date", true) || asOf < a.tracking_start_date)
+    throw new InputError("확인일이 바뀌었습니다. 새로고침해 주세요.");
+  const amount = money(textValue(form, "amount"));
+  if (amount === null) throw new InputError("실제 잔액을 입력해 주세요.");
+  const ev = evidence(form);
+  const mode = choice(textValue(form, "method"), {
+    initial: 1,
+    confirm: 1,
+    interest: 1,
+    adjust: 1,
+  });
+  const date =
+    mode === "initial"
+      ? dateValue(
+          textValue(form, "initial_date") || asOf,
+          a.tracking_start_date,
+        )
+      : asOf;
+  const {
+    observations,
+    balance,
+    ledgerRevision,
+    asOf: snapshotDate,
+  } = await detail(db, a.id);
+  const expected = balance?.calculated ?? null;
+  if (
+    snapshotDate !== asOf ||
+    ledgerRevision !== Number(textValue(form, "ledger_revision", true)) ||
+    (expected ?? "") !== textValue(form, "expected")
+  )
+    throw new ConflictError(
+      "거래가 변경되었습니다. 새로고침 후 차액을 다시 확인해 주세요.",
+    );
+  const diff = BigInt(amount) - BigInt(expected ?? 0);
+  const interest = mode === "interest";
+  if (
+    (expected === null) !== (mode === "initial") ||
+    (interest &&
+      (a.account_type !== "cma" ||
+        diff <= 0n ||
+        diff > BigInt(Number.MAX_SAFE_INTEGER) ||
+        ev.precision !== "exact" ||
+        date < ledgerStart)) ||
+    (mode === "confirm" && diff !== 0n) ||
+    (mode === "adjust" && diff === 0n)
+  )
+    throw new InputError("잔액 차이와 저장 방법을 다시 확인해 주세요.");
+
+  const statements = [guard(db, a, form, ledgerRevision)];
+  const newId = id();
+  const previous = observations.find(
+    (o) =>
+      o.metric === "cash_balance" && o.as_of_date === date && !o.superseded_by,
+  );
+  if (previous)
+    statements.push(
+      db
+        .prepare(
+          "UPDATE account_observations SET superseded_by=? WHERE id=? AND superseded_by IS NULL",
+        )
+        .bind(newId, previous.id),
+    );
+  if (interest)
+    statements.push(
+      db
+        .prepare(
+          "INSERT INTO ledger_transactions(id,occurred_on,kind,amount_krw,account_id,category,note) VALUES(?,?,'income',?,?,'이자','CMA 이자')",
+        )
+        .bind("interest:" + newId, date, Number(diff), a.id),
+    );
+  if (mode === "adjust" && !textValue(form, "reason"))
+    throw new InputError("잔액을 조정하는 이유를 입력해 주세요.");
+  const reason =
+    mode === "adjust"
+      ? textValue(form, "reason")
+      : interest
+        ? `CMA 이자 ${diff.toLocaleString("ko-KR")}원 기록`
+        : previous
+          ? "당일 잔액 재확인"
+          : "";
+  statements.push(
+    obsInsert(
+      db,
+      a.id,
+      "cash_balance",
+      amount,
+      date,
+      ev,
+      newId,
+      previous,
+      reason,
+      false,
+      date === asOf
+        ? (BigInt(balance?.dayNet ?? 0) + (interest ? diff : 0n)).toString()
+        : null,
+    ),
+  );
+  await commit(db, statements);
+}
+
 export async function saveMoney(db: D1Database, a: Account, form: FormData) {
   if (a.archived_at) throw new InputError("보관된 계좌를 먼저 복원해 주세요.");
   const mode = textValue(form, "mode"),
@@ -369,8 +508,8 @@ export async function saveMoney(db: D1Database, a: Account, form: FormData) {
         newId,
         old,
         reason,
-        metric === "cash_balance" &&
-          form.get("before_day_transactions") === "on",
+        old?.as_of_date === date && old.before_day_transactions === 1,
+        old?.as_of_date === date ? old.included_day_net : null,
       ),
     );
   }

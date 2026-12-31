@@ -131,7 +131,14 @@ export default function Ledger() {
   } | null>(null);
   const [adding, setAdding] = useState(false);
   const [preset, setPreset] = useState<Partial<Transaction>>();
-  const [accountFilter, setAccountFilter] = useState("");
+  const [query] = useSearchParams();
+  const [accountFilter, setAccountFilter] = useState(
+    query.get("account") ?? "",
+  );
+  const selectedAccount = query.get("account") ?? "";
+  useEffect(() => {
+    setAccountFilter(selectedAccount);
+  }, [selectedAccount]);
   const [kindFilter, setKindFilter] = useState("");
   const [showFilters, setShowFilters] = useState(false);
   const addTrigger = useRef<HTMLButtonElement>(null);
@@ -141,7 +148,7 @@ export default function Ledger() {
   const navigation = useNavigation();
   const session = useRouteLoaderData<typeof shellLoader>("routes/shell");
   const data = useLoaderData<typeof loader>();
-  const [query] = useSearchParams();
+
   const result = useActionData<typeof action>();
   const dismissedError = useRef<typeof result>(undefined);
   const { month, accounts, rows } = data;
@@ -361,7 +368,7 @@ export default function Ledger() {
             >
               <DropdownMenu.Item asChild className="finance-menu-item">
                 <a href={`/transactions.csv?month=${month}`} download>
-                  이 달 CSV
+                  조회 월 전체 CSV
                 </a>
               </DropdownMenu.Item>
               <DropdownMenu.Item asChild className="finance-menu-item">
@@ -502,9 +509,22 @@ export default function Ledger() {
             onClick={() => setShowFilters((value) => !value)}
           >
             <ListFilter aria-hidden="true" /> 필터
-            {filterCount > 0 && ` (${filterCount})`}
+            {filterCount > 0 &&
+              " · " +
+                [
+                  names.get(accountFilter),
+                  ledgerKinds[kindFilter as keyof typeof ledgerKinds],
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
           </Button>
         </div>
+        {filterCount > 0 && (
+          <p className="helper">
+            상단 합계는 조회 월 전체 기준이에요. CSV에는 선택한 기간의 모든
+            거래가 포함돼요.
+          </p>
+        )}
         <div id="ledger-filters" hidden={!showFilters}>
           <div className="finance-ledger-filters">
             <Field label="계좌">
